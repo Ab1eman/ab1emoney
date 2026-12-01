@@ -95,8 +95,63 @@ function accountByWord(w) { return accountWords().get(w) || null; }
 const STOP = new Set(["дал", "дала", "одолжил", "занял", "скинул", "долг", "вернул", "вернула", "отдал", "взял", "за", "на", "в", "у", "с", "и", "сом", "с.", "отложил", "пришло", "получил", "мне", "ему", "ей", "тыс", "долл", "usd"]);
 
 export function localParse(text, { account_id = null } = {}) {
-  const parts = String(text).split(/[;\n]+/).map(s => s.trim()).filter(Boolean);
+  const parts = String(text).split(/[;\n]+/).map(s => s.trim()).filter(Boolean).flatMap(splitByCommas);
   return { drafts: parts.map(p => parseOne(p, account_id)), unparsed: null };
+}
+
+// ---- «350 кофе, 17 автобус» — две записи (как split_by_commas ядра, services/quickparse.py).
+// Делим по запятой (не между двумя цифрами), но новая запись начинается, только если в куске своя сумма:
+// с валютой / «к» / «тыс» — любая; без них — от 10, не хвост карты, не дата/время, не «2 дня», «5 числа», «3 шт».
+// Куски без суммы остаются при предыдущей записи; но если следом голая сумма — уходят к ней («кофе 350, такси, 200»).
+const L = "[\\p{L}\\p{N}_]";                       // «буква слова» (\w и \b в JS не знают кириллицу)
+const NB = `(?!${L})`;                              // конец слова
+const NUMBER = "\\d{1,3}(?:[  ]\\d{3})+(?:[.,]\\d{1,2})?|\\d+(?:[.,]\\d{1,2})?";
+const AMOUNT_G = new RegExp(`(?<![\\p{L}\\p{N}_.,])(?<pre>\\$\\s?)?(?<num>${NUMBER})(?:\\s?(?<mult>тысяч[аи]?|тыс\\.?|к|k))?${NB}` +
+  `(?:\\s?(?<post>\\$|usd|долл(?:ар(?:а|ов)?)?|бакс(?:а|ов)?|сом(?:а|ов)?|с)${NB})?`, "giud");
+const NOT_A_SUM_AFTER = new RegExp(`\\s*(?:-?(?:го|ого|е|ое)${NB}|числа?${NB}|(?:январ|феврал|апрел|июн|июл|сентябр|октябр|ноябр|декабр)[яьюе]${NB}|` +
+  `(?:марта?|ма[йя]|августа?)${NB}|час(?:а|ов)?${NB}|мин(?:ут[аы]?)?${NB}|шт(?:ук[аи]?)?${NB}|кг${NB}|раза?${NB}|` +
+  `(?:день|дня|дней)${NB}|недел[юиья]\\p{L}*|месяц(?:а|ев)?${NB}|мес${NB}|года?${NB}|лет${NB}|чел(?:овека?)?${NB}|%|[.:/]\\d)`, "iuy");
+const COMMA_RE = /(?<!\d),|,(?!\d)/;
+const lowRu = s => s.toLowerCase().replace(/ё/g, "е");
+const numVal = s => Number(s.replace(/[\s  ]/g, "").replace(",", "."));
+function startsEntry(piece) {
+  const low = lowRu(piece), words = accountWords();
+  for (const m of low.matchAll(AMOUNT_G)) {
+    const g = m.groups, marked = g.pre || g.post || g.mult;
+    if (!marked) {
+      const endNum = m.indices.groups.num[1];
+      NOT_A_SUM_AFTER.lastIndex = endNum;
+      if (words.has(g.num) || NOT_A_SUM_AFTER.test(low) || /[:/]$/.test(low.slice(0, m.index))) continue;
+    }
+    if (marked || numVal(g.num) >= 10) return true;
+  }
+  return false;
+}
+/** текст куска без первой суммы (хвост карты суммой не считается) */
+function withoutAmount(piece) {
+  const words = accountWords();
+  for (const m of piece.matchAll(AMOUNT_G)) {
+    const g = m.groups;
+    if (g.num.length === 4 && words.has(g.num) && !(g.pre || g.post || g.mult)) continue;
+    return (piece.slice(0, m.index) + " " + piece.slice(m.index + m[0].length)).trim();
+  }
+  return piece;
+}
+export function splitByCommas(chunk) {
+  const pieces = chunk.split(COMMA_RE).map(p => p.trim()).filter(Boolean);
+  const entries = [];
+  let current = [], waiting = [], counted = false;
+  for (const piece of pieces) {
+    if (!startsEntry(piece)) { (counted ? waiting : current).push(piece); continue; }
+    if (counted) {
+      const bare = !/[^\P{L}]{2,}/u.test(withoutAmount(piece).replace(/[\d_]/g, " "));
+      if (bare && waiting.length) { entries.push(current); current = [...waiting, piece]; }
+      else { entries.push([...current, ...waiting]); current = [piece]; }
+      waiting = [];
+    } else { current.push(piece); counted = true; }
+  }
+  entries.push([...current, ...waiting]);
+  return entries.length > 1 ? entries.map(e => e.join(", ")) : [chunk];
 }
 
 function parseOne(raw, accId) {

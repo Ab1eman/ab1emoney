@@ -94,3 +94,8 @@ body { font-size: 15px; line-height: 1.45; }
 .sh-table th { white-space: normal; line-height: 1.25; vertical-align: bottom; }
 .sh-table .nw { white-space: nowrap; }
 @media (max-width: 380px) { .sh-card { padding: 14px 12px; } .sh-table td, .sh-table th { padding-left: 3px; padding-right: 3px; } }
+
+/* v46 (Q-14): длинные имена и слова без пробелов не раздвигают страницу; только вертикальная прокрутка */
+html { overflow-x: hidden; }
+body { overflow-x: clip; overflow-wrap: anywhere; }
+body * { min-width: 0; }

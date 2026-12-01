@@ -6,7 +6,7 @@
 // (там SW активен, в отличие от iPhone) получал 401. Офлайн-копия данных — в IndexedDB (api.js), не здесь.
 // Моки (docs/fixtures, docs/examples) — сеть с запасным кэшем.
 // Записи (POST/PATCH/PUT/DELETE) НЕ трогаем: очередь — в api.js / IndexedDB.
-const VERSION = "budget-b3-v45"; // = BUILD в js/version.js
+const VERSION = "budget-b3-v46"; // = BUILD в js/version.js
 const SHELL = [
   "./", "index.html", "manifest.webmanifest", "styleguide.html",
   "css/app.css", "css/screens.css",

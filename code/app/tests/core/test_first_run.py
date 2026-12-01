@@ -196,6 +196,38 @@ def test_every_category_icon_exists_in_the_web_set(client):
     assert missing == [] and len(set(CATEGORY_ICONS)) == len(CATEGORY_ICONS)
 
 
+@pytest.mark.parametrize("text, amounts", [
+    ("350 кофе, 17 автобус", [35000, 1700]),
+    ("350 кофе, дал Пробному 3000", [35000, 300000]),
+    ("350 кофе,17 автобус", [35000, 1700]),
+    ("кофе 350, такси, 200", [35000, 20000]),
+    ("кофе, 350", [35000]),
+    ("кофе 12,5", [1250]),
+    ("такси 200, домой", [20000]),
+    ("дал Пробному 3000, вернёт 5 числа", [300000]),
+    ("дал Пробному 3000, вернёт 25 декабря", [300000]),
+    ("дал Пробному 3000, на 2 недели", [300000]),
+    ("такси 200, в 18:30", [20000]),
+    ("кофе 100, 15.12.2026", [10000]),
+    ("350 кофе, 2 круассана", [35000]),
+    ("продукты 1 200,50, такси 300; кофе 90", [120050, 30000, 9000]),
+    ("кофе 100, 5000 часы", [10000, 500000]),
+    ("кофе 100, 500 мартини", [10000, 50000]),
+    ("обед 300, $5 подписка, 3к ноутбук", [30000, 500, 300000]),
+])
+def test_a_comma_before_another_sum_makes_a_second_record(client, text, amounts):
+    post(client, "/people", {"client_id": str(uuid.uuid4()), "display_name": "Пробный Человек", "relation": "friend"})
+    parsed = post(client, "/quick/parse", {"text": text}, 200)
+    assert [abs(d["amount"]) for d in parsed["drafts"]] == amounts, parsed
+
+
+def test_the_second_record_keeps_its_own_meaning(client):
+    post(client, "/people", {"client_id": str(uuid.uuid4()), "display_name": "Пробный Человек", "relation": "friend"})
+    first, second = post(client, "/quick/parse", {"text": "350 кофе, дал Пробному 3000"}, 200)["drafts"]
+    assert (first["type"], first["person_id"], second["type"]) == ("expense", None, "loan_out")
+    assert second["person_id"]
+
+
 def test_defaults_are_added_only_to_a_blank_database(tmp_path):
     db = Database(tmp_path / "budget.sqlite")
     db.init()

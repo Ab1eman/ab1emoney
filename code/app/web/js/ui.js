@@ -233,6 +233,34 @@ function unlockScroll() {
   document.body.style.top = "";
   window.scrollTo(0, y);
 }
+// Системная «Назад» (телефон, браузер) при открытой шторке закрывает только шторку: пока открыта хоть одна шторка,
+// в истории есть одна служебная запись (state.sheet). «Назад» снимает её → popstate → закрыть верхнюю шторку
+// (если остались ещё — запись ставится заново). Закрыли шторку сами (крестик, фон, свайп, Telegram «Назад») —
+// служебную запись убираем после этого тика, если за это время не открылась новая шторка и экран не сменился.
+let sheetEntry = false, popClosing = false, dropTimer = 0;
+function pushSheetEntry() {
+  clearTimeout(dropTimer);
+  if (sheetEntry) return;
+  try { history.pushState({ ...(history.state || {}), sheet: true }, ""); sheetEntry = true; } catch {}
+}
+function dropSheetEntry() {
+  if (!sheetEntry || popClosing) return;
+  const hash = location.hash;
+  clearTimeout(dropTimer);
+  dropTimer = setTimeout(() => {
+    if (sheets.length || !sheetEntry) return;
+    sheetEntry = false;
+    if (location.hash === hash && history.state?.sheet) history.back();
+  }, 0);
+}
+window.addEventListener("popstate", () => {
+  if (!sheetEntry || history.state?.sheet) return;   // не наша запись / мы всё ещё на ней
+  sheetEntry = false;
+  if (!sheets.length) return;
+  popClosing = true;
+  try { sheets[sheets.length - 1].close("back"); } finally { popClosing = false; }
+  if (sheets.length) pushSheetEntry();
+});
 export function openSheet({ title, body, cls = "", onMount, onClose, footer, full = false }) {
   const wrap = document.createElement("div");
   wrap.className = `sheet-wrap ${cls}`;
@@ -254,7 +282,7 @@ export function openSheet({ title, body, cls = "", onMount, onClose, footer, ful
       if (closed) return; closed = true;
       wrap.classList.remove("in");
       const i = sheets.indexOf(api); if (i >= 0) sheets.splice(i, 1);
-      if (!sheets.length) unlockScroll();
+      if (!sheets.length) { unlockScroll(); dropSheetEntry(); }
       tg.syncBack();
       setTimeout(() => wrap.remove(), 260);
       onClose?.(reason);
@@ -301,6 +329,7 @@ export function openSheet({ title, body, cls = "", onMount, onClose, footer, ful
   // фон под шторкой не прокручивается (iOS и Telegram прокручивают body сквозь фиксированный слой)
   wrap.querySelector(".sheet-backdrop").addEventListener("touchmove", e => { if (e.cancelable) e.preventDefault(); }, { passive: false });
   if (!sheets.length) lockScroll();
+  pushSheetEntry();
   sheets.push(api);
   requestAnimationFrame(() => wrap.classList.add("in"));
   tg.syncBack();

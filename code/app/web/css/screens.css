@@ -538,3 +538,37 @@ body[data-route="setup"] .tabbar { display: none; }
 .pick-main { min-width: 0; overflow-wrap: anywhere; }
 .sec-title > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sec-title > :not(:first-child) { flex: none; }
+
+/* v46 (Q-13): правая панель «Быстрый ввод» на низких экранах — «Сохранить» всегда видна:
+   клавиатура прилипает к низу панели (категории прокручиваются над ней), на высоте ≤820 всё компактнее */
+@media (min-width: 1024px) {
+  .aside .screen.quick.panel > .keypad { position: sticky; bottom: 0; z-index: 2; background: var(--surface); padding: 8px 0 12px; margin-top: 4px;
+    box-shadow: 0 -10px 12px -10px rgba(0, 0, 0, .25); }
+}
+@media (min-width: 1024px) and (max-height: 820px) {
+  .aside .screen.quick.panel { gap: 6px; }
+  .aside .screen.quick.panel .chips.wrap .chip { min-height: 30px; padding: 0 10px; font-size: 13px; }
+  .aside .screen.quick.panel .amount-val { font-size: 34px; }
+  .aside .screen.quick.panel .amount-line { min-height: 40px; }
+  .aside .screen.quick.panel .amount-hint:empty { display: none; }
+  .aside .screen.quick.panel .qcell { min-height: 58px; padding: 4px 0 2px; }
+  .aside .screen.quick.panel .qgrid .cat-ico { --s: 34px !important; }
+  .aside .screen.quick.panel .key { min-height: 42px; font-size: 21px; }
+  .aside .screen.quick.panel .keypad { gap: 6px; }
+}
+/* v46 (Q-16): короткие кнопки — в одну строку (ряд переносится целиком), подзаголовок мастера — полностью */
+.btn-sm { white-space: nowrap; }
+.btn-row > .btn-sm { flex: 1 1 auto; }
+.setup-head .row-sub { white-space: normal; overflow: visible; }
+
+/* v46 (Q-15): на сенсорных экранах зона касания мелких кнопок — не меньше 44 px по высоте (невидимая, вид и раскладка
+   не меняются: «Ввод» по высоте экрана остаётся как есть); горизонтальным лентам — поля, чтобы зону не обрезало */
+@media (pointer: coarse) {
+  .chip, .seg-btn, .btn-sm, .acc-pill, .hero-pill, .cur-seg button, .icon-btn.sm, .month-nav .m, button.m, .link-btn { position: relative; }
+  .chip::after, .seg-btn::after, .btn-sm::after, .acc-pill::after, .hero-pill::after, .cur-seg button::after, .icon-btn.sm::after,
+  button.m::after, .link-btn::after {
+    content: ""; position: absolute; left: -2px; right: -2px; top: 50%; height: max(44px, 100%); transform: translateY(-50%);
+  }
+  .icon-btn.sm { width: 40px; height: 40px; }
+  .chips:not(.wrap) { padding-top: 5px; padding-bottom: 5px; margin-top: -5px; margin-bottom: -5px; }
+}

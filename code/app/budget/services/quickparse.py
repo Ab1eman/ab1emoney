@@ -66,6 +66,12 @@ KEYWORDS = (
 NAME_SKIP = {"уулу", "кызы", "пи"}
 RELATIVES = ((r"^(?:пап|отц|отец)", "Отец"), (r"^(?:мам|мать|матер)", "Мать"))
 SPLIT_RE = re.compile(r"[;\n]+")
+COMMA_RE = re.compile(r"(?<!\d),|,(?!\d)")        # «12,5» — дробь, а не две записи
+# число с таким продолжением — не сумма новой записи: «вернёт 5 числа», «на 2 дня», «3 шт»
+NOT_A_SUM_AFTER = re.compile(
+    r"\s*(?:-?(?:го|ого|е|ое)\b|числа?\b|(?:январ|феврал|апрел|июн|июл|сентябр|октябр|ноябр|декабр)[яьюе]\b|"
+    r"(?:марта?|ма[йя]|августа?)\b|час(?:а|ов)?\b|мин(?:ут[аы]?)?\b|шт(?:ук[аи]?)?\b|кг\b|раза?\b|"
+    r"(?:день|дня|дней)\b|недел[юиья]\w*|месяц(?:а|ев)?\b|мес\b|года?\b|лет\b|чел(?:овека?)?\b|%|[.:/]\d)")
 
 
 def _low(text: str) -> str:
@@ -148,6 +154,47 @@ def _amount(chunk: str, aliases: dict[str, str]) -> tuple[int | None, str | None
         end = m.end("mult") if m["mult"] else m.end("num")  # «500 с копилки»: «с» — предлог, а не «сом»
         currency = None
     return int(value * 100), currency, (chunk[:start] + " " + chunk[end:]).strip()
+
+
+def _starts_entry(piece: str, aliases: dict[str, str]) -> bool:
+    """Есть ли в куске своя сумма. Хвост карты, дата, время, «2 дня» и числа меньше 10 без валюты — не сумма."""
+    low = _low(piece)
+    for m in AMOUNT_RE.finditer(low):
+        marked = m["pre"] or m["post"] or m["mult"]
+        if not marked and (m["num"] in aliases or NOT_A_SUM_AFTER.match(low, m.end("num"))
+                           or low[:m.start()].endswith((":", "/"))):
+            continue
+        if marked or Decimal(re.sub(r"\s", "", m["num"]).replace(",", ".")) >= 10:
+            return True
+    return False
+
+
+def split_by_commas(chunk: str, aliases: dict[str, str]) -> list[str]:
+    """«350 кофе, 17 автобус» — две записи. Делим только там, где за запятой идёт ещё одна сумма: иначе
+    вторая запись молча пропадала бы. Куски без суммы остаются при соседе («дал 3000, вернёт в пятницу»)."""
+    pieces = [p.strip() for p in COMMA_RE.split(chunk) if p.strip()]
+    entries: list[list[str]] = []
+    current: list[str] = []
+    waiting: list[str] = []                 # куски без суммы после уже найденной
+    counted = False
+    for piece in pieces:
+        if not _starts_entry(piece, aliases):
+            (waiting if counted else current).append(piece)
+            continue
+        if counted:
+            bare = not re.search(r"[^\W\d_]{2,}", _amount(piece, aliases)[2])
+            if bare and waiting:            # «кофе 350, такси, 200»: слово относится к следующей сумме
+                entries.append(current)
+                current = [*waiting, piece]
+            else:
+                entries.append(current + waiting)
+                current = [piece]
+            waiting = []
+        else:
+            current.append(piece)
+            counted = True
+    entries.append(current + waiting)
+    return [", ".join(e) for e in entries] if len(entries) > 1 else [chunk]
 
 
 def _words(text: str) -> list[str]:
@@ -436,12 +483,13 @@ def _draft(conn: sqlite3.Connection, chunk: str, default_account: int | None, ro
 
 
 def parse(conn: sqlite3.Connection, text: str, account_id: int | None = None) -> dict:
-    """QuickParseOut: каждый кусок (по «;» и переводам строк) — отдельный черновик."""
+    """QuickParseOut: каждый кусок (по «;», переводам строк и запятой перед новой суммой) — отдельный черновик."""
     if account_id is not None:
         common.require_ref(conn, "accounts", account_id, "account_id")
     roster, aliases, incomes = _People(conn), account_words(conn), _Income()
     drafts, unparsed = [], []
-    for chunk in (c.strip() for c in SPLIT_RE.split(text)):
+    parts = (part for line in SPLIT_RE.split(text) for part in split_by_commas(line, aliases))
+    for chunk in (c.strip() for c in parts):
         if not chunk:
             continue
         draft = _draft(conn, chunk, account_id, roster, aliases, incomes)

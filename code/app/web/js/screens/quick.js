@@ -466,13 +466,14 @@ export async function mount(el, params, ctx) {
   // клавиатура компьютера: цифры, запятая, Backspace, Enter
   const onKey = e => {
     if (st.mode !== "keys" || e.target.closest?.("input,textarea,select") || document.querySelector(".sheet-wrap")) return;
-    if (panel && !el.matches(":hover") && !document.activeElement?.closest?.(".aside")) { /* панель на десктопе — печатаем всегда */ }
+    // клавиатура компьютера: печатает открытый «Ввод»; правая панель — только когда «Ввода» на экране нет (не печатать дважды)
+    if (panel && document.querySelector("#main .screen.quick")) return;
     let k = null;
     if (/^[0-9]$/.test(e.key)) k = e.key; else if (e.key === "," || e.key === ".") k = ","; else if (e.key === "Backspace") k = "back";
     if (k) { st.text = pressKey(st.text, k); updateAmountOnly(); e.preventDefault(); }
     if (e.key === "Enter" && canSave()) { e.preventDefault(); save(); }
   };
-  if (panel || !window.matchMedia("(min-width: 1280px)").matches) document.addEventListener("keydown", onKey);
+  document.addEventListener("keydown", onKey);
   return () => { off(); document.removeEventListener("keydown", onKey); removeEventListener("resize", onVp); removeEventListener("budget:viewport", onVp); wideMQ.removeEventListener?.("change", onWide); if (!panel) tg.main(null); };
 }
 
