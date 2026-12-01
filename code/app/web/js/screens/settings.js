@@ -184,7 +184,8 @@ export async function mount(el, params, ctx) {
     const box = (label, url, k) => html`<div class="field"><span class="field-label">${label}</span><div class="tg-url"><code>${url}</code><button class="icon-btn" data-copy="${k}" aria-label="Копировать">${ico("copy", { size: 18 })}</button></div></div>`;
     const s = openSheet({
       title: "Вход с другого устройства",
-      body: html`<p class="sheet-text">Одноразовые ссылки, показываются один раз. Открой нужную там, откуда хочешь входить.</p>
+      body: html`<div class="note warn">${ico("alert", { size: 18 })}<span>Никому не пересылай: по этой ссылке входят в твой аккаунт — кто откроет, привяжет свой вход вместо твоего.</span></div>
+        <p class="sheet-text">Одноразовые ссылки, показываются один раз. Открой нужную сам, там, откуда хочешь входить.</p>
         ${tgl ? box("Через Телеграм — привяжет твой Телеграм (бот и Mini App)", tgl, "tg") : ""}
         ${web ? box("В браузере на компьютере — привяжет почту, которой входишь", web, "web") : ""}
         ${r?.expires_at ? html`<p class="field-hint">Действует до ${fmtDate(r.expires_at.slice(0, 10))} ${r.expires_at.slice(11, 16)}.</p>` : ""}
