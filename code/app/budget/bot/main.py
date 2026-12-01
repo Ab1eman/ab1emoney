@@ -18,7 +18,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.types import BotCommand
 
 from budget.bot import digest
-from budget.bot.handlers import Context, build_router
+from budget.bot.handlers import Context, build_router, set_menu_button
 from budget.config import APP_DIR, Config, load_config, read_env_file
 from budget.db import Database
 from budget.services import telegram_settings
@@ -80,6 +80,12 @@ async def _set_commands(bot: Bot) -> None:
         log.warning("меню команд не установлено: %s", type(exc).__name__)
 
 
+async def _set_menu_buttons(bot: Bot, allowed: frozenset[int], url: str) -> None:
+    """При запуске — чтобы кнопка появилась без повторного /start и обновилась после смены адреса."""
+    for chat_id in sorted(allowed):
+        await set_menu_button(bot, chat_id, url)
+
+
 async def _poll_until_stopped(dp: Dispatcher, bot: Bot, **kwargs) -> None:
     """start_polling, отмена которого действительно останавливает опрос.
 
@@ -118,6 +124,7 @@ async def poll(config: Config, db, *, handle_signals: bool = False) -> None:
     url = webapp_url() if config.tg_webapp_url is None else config.tg_webapp_url      # из настроек приложения
     dp = build_dispatcher(db, config.tg_allowed_user_ids, url)
     background = [asyncio.create_task(_set_commands(bot)),
+                  asyncio.create_task(_set_menu_buttons(bot, config.tg_allowed_user_ids, url)),
                   asyncio.create_task(digest.loop(bot, db, config.tg_allowed_user_ids))]
     try:
         log.info("бот запущен (long polling)")

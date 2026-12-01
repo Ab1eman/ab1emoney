@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import sqlite3
 
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, MenuButtonWebApp, WebAppInfo
 
 from budget.bot import drafts
 
@@ -104,8 +104,23 @@ def people(found: list[dict]) -> InlineKeyboardMarkup:
     return _markup(_grid([_b(p["display_name"], f"p:{p['id']}:card") for p in found[:10]]))
 
 
+MENU_TEXT = "Абли Мани"
+
+
+def _https(url: str) -> bool:
+    return url.lower().startswith("https://")
+
+
+def menu_button(url: str) -> MenuButtonWebApp | None:
+    """Кнопка меню слева от поля ввода: открывает Mini App с initData."""
+    return MenuButtonWebApp(text=MENU_TEXT, web_app=WebAppInfo(url=url)) if _https(url) else None
+
+
 def webapp(url: str) -> InlineKeyboardMarkup | None:
-    """Кнопка Mini App. Telegram принимает только https; без адреса кнопки нет."""
-    if not url.lower().startswith("https://"):
+    """Кнопка Mini App. Telegram принимает только https; без адреса кнопки нет.
+
+    Только inline web_app: url-кнопка открывает обычный браузер, а кнопка нижней клавиатуры не передаёт initData.
+    """
+    if not _https(url):
         return None
     return _markup([[InlineKeyboardButton(text="Открыть Ab1emoney", web_app=WebAppInfo(url=url))]])

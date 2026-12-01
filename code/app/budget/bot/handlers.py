@@ -9,7 +9,7 @@ import logging
 import re
 from decimal import Decimal, InvalidOperation
 
-from aiogram import BaseMiddleware, F, Router
+from aiogram import BaseMiddleware, Bot, F, Router
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import CallbackQuery, ErrorEvent, Message, TelegramObject
@@ -120,6 +120,17 @@ def parse_rate(text: str) -> int | None:
     return int(value * money.RATE_SCALE)
 
 
+async def set_menu_button(bot: Bot, chat_id: int, url: str) -> None:
+    """Кнопка меню только в чате владельца (не по умолчанию для всех). Без https-адреса меню не трогаем."""
+    button = keyboards.menu_button(url)
+    if button is None:
+        return
+    try:
+        await bot.set_chat_menu_button(chat_id=chat_id, menu_button=button)
+    except Exception as exc:  # noqa: BLE001 — меню не обязательно, а в тексте ошибки может быть токен
+        log.warning("кнопка меню не установлена: %s", type(exc).__name__)
+
+
 def build_router(ctx: Context) -> Router:
     router = Router(name="budget")
     gate = Gate(ctx.allowed)
@@ -128,6 +139,10 @@ def build_router(ctx: Context) -> Router:
 
     # -------------------------------------------------------------- команды
     @router.message(CommandStart())
+    async def start(message: Message):
+        await reply(message, views.HELP, keyboards.webapp(ctx.webapp_url))
+        await set_menu_button(message.bot, message.chat.id, ctx.webapp_url)
+
     @router.message(Command("help"))
     async def help_(message: Message):
         await reply(message, views.HELP, keyboards.webapp(ctx.webapp_url))
