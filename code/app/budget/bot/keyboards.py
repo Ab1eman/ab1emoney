@@ -1,0 +1,111 @@
+"""Инлайн-кнопки. callback_data ≤ 64 байт: 'd:<draft_id>:<действие>[:<id>]', 'p:<person_id>:rem'."""
+from __future__ import annotations
+
+import sqlite3
+
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+
+from budget.bot import drafts
+
+
+def _b(text: str, data: str) -> InlineKeyboardButton:
+    return InlineKeyboardButton(text=text, callback_data=data)
+
+
+def _grid(buttons: list[InlineKeyboardButton], columns: int = 2) -> list[list[InlineKeyboardButton]]:
+    return [buttons[i:i + columns] for i in range(0, len(buttons), columns)]
+
+
+def _markup(rows: list[list[InlineKeyboardButton]]) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def main(conn: sqlite3.Connection, draft: dict) -> InlineKeyboardMarkup:
+    """Карточка черновика. Если чего-то не хватает — сразу кнопки с ответами вместо «Сохранить»."""
+    ident, parsed = draft["id"], draft["parsed"]
+    pre = f"d:{ident}"
+    need = drafts.missing(parsed)
+    first = need[0] if need else None
+    cancel = _b("✗ Отмена", f"{pre}:no")
+    if first == "amount":
+        return _markup([[cancel]])
+    rows: list[list[InlineKeyboardButton]] = []
+    if first == "type":
+        rows.append([_b("Мне вернули", f"{pre}:typ:lb"), _b("Я вернул долг", f"{pre}:typ:md")])
+    elif first == "person_id":
+        rows += _grid([_b(p["display_name"], f"{pre}:ppl:{p['id']}") for p in drafts.person_choices(conn, parsed)])
+    elif first == "account_id":
+        rows += _grid([_b(a["name"], f"{pre}:acc:{a['id']}") for a in drafts.account_choices(conn, parsed)])
+    elif first == "category_id" or (not first and parsed["confidence"] < 0.7
+                                    and parsed["type"] in ("expense", "income")):
+        rows += _grid([_b(("✓ " if c["id"] == parsed["category_id"] else "") + c["name"], f"{pre}:cat:{c['id']}")
+                       for c in drafts.category_suggestions(conn, parsed)])
+        if first:
+            rows.append([_b("Другая…", f"{pre}:grps")])
+    if not need:
+        rows.append([_b("✓ Сохранить", f"{pre}:ok")])
+    edits = []
+    if parsed["type"] in ("expense", "income"):
+        edits.append(_b("Категория…", f"{pre}:cats"))
+    edits.append(_b("Счёт…", f"{pre}:accs"))
+    if parsed["person_candidates"] or (parsed["type"] in drafts.CAN_HAVE_PERSON and parsed["person_id"]):
+        edits.append(_b("Человек…", f"{pre}:ppls"))
+    rows.append(edits)
+    rows.append([cancel])
+    return _markup(rows)
+
+
+def categories(conn: sqlite3.Connection, draft: dict) -> InlineKeyboardMarkup:
+    pre = f"d:{draft['id']}"
+    rows = _grid([_b(c["name"], f"{pre}:cat:{c['id']}")
+                  for c in drafts.category_suggestions(conn, draft["parsed"])])
+    rows.append([_b("Другая…", f"{pre}:grps"), _b("← Назад", f"{pre}:back")])
+    return _markup(rows)
+
+
+def groups(conn: sqlite3.Connection, draft: dict) -> InlineKeyboardMarkup:
+    pre = f"d:{draft['id']}"
+    rows = _grid([_b(g["name"], f"{pre}:grp:{g['id']}") for g in drafts.category_groups(conn, draft["parsed"])])
+    rows.append([_b("← Назад", f"{pre}:back")])
+    return _markup(rows)
+
+
+def group(conn: sqlite3.Connection, draft: dict, group_id: int) -> InlineKeyboardMarkup:
+    pre = f"d:{draft['id']}"
+    rows = _grid([_b(c["name"], f"{pre}:cat:{c['id']}") for c in drafts.group_categories(conn, group_id)])
+    rows.append([_b("← Группы", f"{pre}:grps")])
+    return _markup(rows)
+
+
+def accounts(conn: sqlite3.Connection, draft: dict) -> InlineKeyboardMarkup:
+    pre = f"d:{draft['id']}"
+    rows = _grid([_b(a["name"], f"{pre}:acc:{a['id']}") for a in drafts.account_choices(conn, draft["parsed"])])
+    rows.append([_b("← Назад", f"{pre}:back")])
+    return _markup(rows)
+
+
+def persons(conn: sqlite3.Connection, draft: dict) -> InlineKeyboardMarkup:
+    pre = f"d:{draft['id']}"
+    rows = _grid([_b(p["display_name"], f"{pre}:ppl:{p['id']}")
+                  for p in drafts.person_choices(conn, draft["parsed"])])
+    rows.append([_b("← Назад", f"{pre}:back")])
+    return _markup(rows)
+
+
+def undo(draft_id: int) -> InlineKeyboardMarkup:
+    return _markup([[_b("↩ Отменить", f"d:{draft_id}:undo")]])
+
+
+def remind(person_id: int) -> InlineKeyboardMarkup:
+    return _markup([[_b("Напомнить (текст)", f"p:{person_id}:rem")]])
+
+
+def people(found: list[dict]) -> InlineKeyboardMarkup:
+    return _markup(_grid([_b(p["display_name"], f"p:{p['id']}:card") for p in found[:10]]))
+
+
+def webapp(url: str) -> InlineKeyboardMarkup | None:
+    """Кнопка Mini App. Telegram принимает только https; без адреса кнопки нет."""
+    if not url.lower().startswith("https://"):
+        return None
+    return _markup([[InlineKeyboardButton(text="Открыть Ab1emoney", web_app=WebAppInfo(url=url))]])

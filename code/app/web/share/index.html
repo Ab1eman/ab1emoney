@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <!-- Публичная страница должника (отзыв владельца №24): только просмотр, без навигации и кнопок действий,
+       без service worker основного приложения. Ядро отдаёт этот файл на GET …/s/<токен>, рядом — s/share.css,
+       s/share/share.js (этот каталог), s/js/{charts,chartfx,format}.js и данные s/<токен>/data. CSP default-src self: инлайн-скриптов нет,
+       все пути относительные. Просмотр на данных-примере: …/s/<что угодно>?demo=1 (?demo=404 — «недействительна»). -->
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow, noarchive">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F6F7F8">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#181C20">
+  <link rel="icon" href="share/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="share/share.css">
+  <script type="module" src="share/share.js"></script>
+  <title>Выписка по задолженности · Абли Мани</title>
+</head>
+<body>
+  <main id="page" class="sh-page" aria-live="polite">
+    <div class="sh-loading"><span class="sh-spin"></span>Загружаю выписку…</div>
+  </main>
+  <noscript><main class="sh-page"><p>Для просмотра выписки включите JavaScript.</p></main></noscript>
+</body>
+</html>

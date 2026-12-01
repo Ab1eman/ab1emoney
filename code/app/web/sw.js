@@ -1,0 +1,66 @@
+// Service worker — B3 (contract.md §2, §5.5). Scope — относительный (./).
+// Оболочка (index.html, js/, css/, icons/) — заранее в кэше; отдаём «сеть, а если её нет за 3 с — кэш»,
+// чтобы обновления приходили сразу, а без сети всё открывалось.
+// GET api/v1/… (и моки docs/fixtures, docs/examples) — сеть с запасным кэшем.
+// Записи (POST/PATCH/PUT/DELETE) НЕ трогаем: очередь — в api.js / IndexedDB.
+const VERSION = "budget-b3-v35"; // = BUILD в js/version.js
+const SHELL = [
+  "./", "index.html", "manifest.webmanifest", "styleguide.html",
+  "css/app.css", "css/screens.css",
+  "js/app.js", "js/version.js", "js/hscroll.js", "js/chartfx.js", "js/breakdown.js", "js/api.js", "js/store.js", "js/ui.js", "js/format.js", "js/icons.js", "js/cats.js", "js/charts.js", "js/tg.js", "js/quickparse.js",
+  "js/screens/common.js", "js/screens/planforms.js", "js/screens/quick.js", "js/screens/feed.js", "js/screens/month.js", "js/screens/onhand.js",
+  "js/screens/people.js", "js/screens/person.js", "js/screens/plan.js", "js/screens/hints.js", "js/screens/import.js", "js/screens/settings.js", "js/screens/stats.js", "js/screens/sharelink.js", "js/screens/telegram.js", "js/screens/setup.js",
+  "icons/icon.svg", "icons/icon-192.png", "icons/icon-512.png", "icons/maskable-512.png", "icons/apple-touch-icon.png",
+];
+
+self.addEventListener("install", e => {
+  // первая установка — сразу в работу; обновление — ждёт, пока пользователь нажмёт «Обновить» (баннер в приложении)
+  // переход со старых сборок (до v12 в приложении не было баннера) — тоже сразу, иначе вкладка жила бы на старой версии
+  e.waitUntil(caches.open(VERSION).then(c => Promise.all(SHELL.map(u => c.add(new Request(u, { cache: "reload" })).catch(() => null))))
+    .then(() => caches.keys())
+    .then(keys => {
+      const oldNoBanner = keys.some(k => { const m = /^budget-b3-v(\d+)$/.exec(k); return m && Number(m[1]) < 12; });
+      if (!self.registration.active || oldNoBanner) return self.skipWaiting();
+    }));
+});
+self.addEventListener("activate", e => {
+  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== VERSION && k !== VERSION + "-data").map(k => caches.delete(k)))).then(() => self.clients.claim()));
+});
+
+function timeout(ms) { return new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), ms)); }
+async function networkFirst(req, cacheName, ms) {
+  const cache = await caches.open(cacheName);
+  try {
+    // no-cache: всегда сверяемся с сервером (If-Modified-Since), чтобы обновления не залипали в HTTP-кэше
+    const f = req.mode === "navigate" ? fetch(req) : fetch(req.url, { cache: "no-cache", credentials: "same-origin" });
+    const res = await (ms ? Promise.race([f, timeout(ms)]) : f);
+    if (res && res.ok) cache.put(req, res.clone());
+    return res;
+  } catch (err) {
+    const hit = await cache.match(req, { ignoreSearch: false });
+    if (hit) return hit;
+    if (req.mode === "navigate") { const idx = await caches.match("index.html"); if (idx) return idx; }
+    throw err;
+  }
+}
+
+self.addEventListener("fetch", e => {
+  const req = e.request;
+  if (req.method !== "GET") return;
+  const url = new URL(req.url);
+  if (url.origin !== location.origin) return; // telegram.org и прочее — мимо
+  const p = url.pathname;
+  if (p.includes("/s/") || p.includes("/share/")) return; // страница должника — без SW приложения (отзыв №24)
+  if (p.includes("/api/v1/") || p.includes("/docs/fixtures/") || p.includes("/docs/examples/")) {
+    if (p.includes("/export/") || p.includes("/backups/") || p.endsWith("/photo")) return; // файлы — напрямую
+    e.respondWith(networkFirst(req, VERSION + "-data", 0));
+    return;
+  }
+  e.respondWith(networkFirst(req, VERSION, 3000));
+});
+
+// «Обновить» из баннера → skipWaiting; Настройки спрашивают версию активного service worker
+self.addEventListener("message", e => {
+  if (e.data?.type === "SKIP_WAITING") self.skipWaiting();
+  if (e.data?.type === "GET_VERSION") e.ports?.[0]?.postMessage({ version: VERSION });
+});

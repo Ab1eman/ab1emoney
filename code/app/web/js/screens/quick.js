@@ -1,0 +1,498 @@
+// Быстрый ввод (стартовый экран, contract.md §1.1): клавиатура суммы → категория (или человек) → «Сохранить».
+// Шаблоны сверху — тап = сразу запись. «Текстом» — разбор как у бота (/quick/parse). Тост «Записал · Отменить» 5 с.
+import { html, raw, render, ico, amt, catIco, avatar, chip, toggle, badge, openSheet, toast, on, $, row, empty, promptSheet } from "../ui.js";
+import { money, fmtNum, fmtRate, parseAmount, toInput, todayStr, nowTs, addMonths, thisMonth, fmtTime, shortName } from "../format.js";
+import { savingsAccount, freeAccount } from "../store.js";
+import { S, hasFeature, accounts, accShort, createOp, useTemplate, undoCreate, feeFor, last, setLast, bumpCat, catByCode, allPeople, applyOps, onChange, incomeGroup, expenseGroups } from "../store.js";
+import { apiGet, apiPost, isMock } from "../api.js";
+import { localParse } from "../quickparse.js";
+import { tg } from "../tg.js";
+import { topbar, keypadHtml, pressKey, displayAmount, pickCategory, pickAccount, pickPerson, opRow, opSheet, accIcon, collapseTransfers, transferSheet } from "./common.js";
+import { TYPE_VIEW, catEmoji, groupColor } from "../cats.js";
+
+const TYPES = [
+  { t: "expense", label: "Расход" }, { t: "income", label: "Доход" }, { t: "found", label: "Найдено" }, { t: "loan_out", label: "Дал в долг" },
+  { t: "loan_back", label: "Вернули" }, { t: "transfer", label: "Перевод" }, { t: "for_other", label: "За другого" }, { t: "saving", label: "Отложил" },
+];
+const DEFAULT_CATS = ["food.coffee", "transport.bus", "food.cafe", "food.treats", "food.groceries", "transport.taxi", "family.parents", "fun.club", "health.pharmacy"];
+let freqCats = null;
+
+async function loadFreq() {
+  if (freqCats) return freqCats;
+  try {
+    const m = thisMonth();
+    const [a, b] = await Promise.all([apiGet("operations", { month: m }), apiGet("operations", { month: addMonths(m, -1) })]);
+    const cnt = {};
+    [...a.items, ...b.items].forEach(o => { if (o.type === "expense" && o.category_id && !o.is_fee && o.amount < 0) cnt[o.category_id] = (cnt[o.category_id] || 0) + 1; });
+    const local = last("catfreq", {});
+    Object.entries(local).forEach(([k, v]) => { cnt[k] = (cnt[k] || 0) + v * 3; });
+    freqCats = Object.entries(cnt).sort((x, y) => y[1] - x[1]).map(([k]) => Number(k));
+  } catch { freqCats = []; }
+  DEFAULT_CATS.forEach(c => { const id = catByCode(c)?.id; if (id && !freqCats.includes(id)) freqCats.push(id); });
+  return freqCats;
+}
+
+export async function mount(el, params, ctx) {
+  const panel = !!ctx.panel;
+  const st = {
+    type: params.type || last("qtype", "expense"), text: "", cat: null, person: null, acc: null, to: null,
+    comment: "", merchant: null, date: null, time: null, one_off: false, feeOff: false, feeToDebt: null, mode: "keys",
+    cur: "KGS", rate: null, credit: null, // null — по умолчанию (см. creditOn)
+  };
+  if (!TYPES.some(x => x.t === st.type)) st.type = "expense";
+  if (params.person) { st.person = Number(params.person); }
+  if (params.amount) st.text = String(params.amount);
+  const cats = await loadFreq();
+  const defAcc = () => {
+    const d = S.meta.settings.default_account_id;
+    if (st.type === "income") return last("acc_income", freeAccount()?.id ?? d);
+    if (st.type === "found") return last("acc_found", S.meta.accounts.find(a => a.code === "cash")?.id ?? d);
+    if (st.type === "loan_back") return last("acc_loan_back", freeAccount()?.id ?? d);
+    if (st.type === "saving") return last("acc_saving", d);
+    return last("acc_" + st.type, last("acc", d));
+  };
+  st.acc = defAcc();
+  if (st.type === "saving" && !st.to) st.to = savingsAccount()?.id;
+  if (st.type === "transfer" && !st.to) st.to = (freeAccount()?.id !== st.acc ? freeAccount()?.id : null);
+
+  const amount = () => parseAmount(st.text) || 0;
+  const acc = () => S.acc.get(st.acc);
+  // «Найдено» — плюс; «пропало» (корректировка вниз) — минус
+  const signed = () => (st.type === "found" ? (st.lost ? -1 : 1) : ["income", "loan_back"].includes(st.type) ? 1 : -1) * amount();
+  const needCat = () => st.type === "expense" || st.type === "income";
+  const needPerson = () => ["loan_out", "loan_back", "for_other"].includes(st.type);
+  const canSave = () => amount() > 0 && (!needCat() || st.cat) && (!needPerson() || st.person) && (!["transfer", "saving"].includes(st.type) || (st.to && st.to !== st.acc));
+  // валюта записи (п. 17 владельца): сом или $; $ по умолчанию со счёта в $, но счёт можно сменить — пересчитает ядро
+  const rateE4 = () => st.rate || S.meta.rate.rate_e4;
+  const toKgs = minor => (st.cur === "USD" ? Math.round(minor * rateE4() / 10000) : minor);
+  const toAcc = minor => { const ac = acc()?.currency || "KGS"; if (ac === st.cur) return minor; return ac === "KGS" ? toKgs(minor) : Math.round(minor * 10000 / rateE4()); };
+  // «Кредитные средства +3%» (п. 18): с кредитки людям и между своими; вводится сумма, которую получит получатель
+  // галочка видна сразу (и при сумме 0), как только списание с кредитки: перевод, отложил, займ, за другого, расход
+  const creditVisible = () => !!acc()?.transfer_fee_bp && ["transfer", "saving", "loan_out", "for_other", "expense"].includes(st.type);
+  // по умолчанию: деньги людям и между своими — вкл. (последний выбор запоминается); покупка/QR — выкл. (комиссии нет)
+  const plainPurchase = () => st.type === "expense" && !st.person && S.cat.get(st.cat)?.code !== "food.treats";
+  const creditOn = () => (st.credit !== null ? st.credit : plainPurchase() ? false : last("credit_funds", true));
+  const creditApplies = () => creditVisible() && creditOn();
+  const fee = () => (creditApplies() && amount() ? Math.round(Math.abs(toAcc(amount())) * acc().transfer_fee_bp / 10000) : null);
+
+  function hint() {
+    if (!amount() && !creditVisible()) {
+      if (needCat() && st.cat) return html`<span class="dim">Набери сумму</span>`;
+      return html`<span class="muted">${st.type === "loan_back" ? "Кто вернул? Тап по человеку подставит весь долг" : st.type === "loan_out" ? "Сумма и кому" : "Сумма, потом категория"}</span>`;
+    }
+    const usd = st.cur === "USD" ? html`<button class="rate-note" data-act="rate">≈ ${money(toKgs(amount()), { round: true })} по курсу ${fmtRate(rateE4())} (${st.rate ? "свой" : S.meta.rate.source === "manual" ? "ручной" : S.meta.rate.source === "nbkr" ? "НБКР" : "авто"}) ${ico("edit", { size: 13 })}</button>` : "";
+    if (creditVisible()) {
+      const on = creditOn(), a0 = Math.abs(toAcc(amount())), f = Math.round(a0 * acc().transfer_fee_bp / 10000);
+      const sub = !on ? (plainPurchase() ? "покупка по карте/QR — без комиссии" : "свои деньги на кредитке — без комиссии")
+        : !amount() ? "с суммы будет +3%" : `спишется ${money(a0 + f)} · комиссия ${money(f)}${st.type === "loan_out" && (st.feeToDebt ?? S.meta.settings.loan_fee_to_debt) ? " (в долг)" : ""}`;
+      return html`${usd}<div class="credit-row">${toggle("credit", on, { label: "Кредитные средства +3%", sub })}</div>`;
+    }
+    if (needCat() && !st.cat) return html`${usd}<span class="muted">Выбери категорию</span>`;
+    if (needPerson() && !st.person) return html`${usd}<span class="muted">Выбери человека</span>`;
+    return usd;
+  }
+
+  // широкий экран (≥1024, не панель): все категории сразу, по группам с подзаголовками, без «Ещё»
+  function gridCatsAll() {
+    const groups = st.type === "income" ? [incomeGroup()].filter(Boolean) : expenseGroups().filter(g => !g.is_archived);
+    return html`<div class="qcats-all">${groups.map(g => {
+      const cs = (g.categories || []).filter(c => !c.is_archived);
+      if (!cs.length) return "";
+      return html`<div class="qgroup"><div class="qgroup-h">${g.name}</div><div class="qgrid all">${cs.map(c => html`<button type="button" class="qcell ${st.cat === c.id ? "on" : ""}" data-cat="${c.id}" style="--c:${groupColor(g.code, g.color)}">${catIco(c.code, g.code, { size: 32 })}<span>${shortCat(c.name)}</span></button>`)}</div></div>`;
+    })}</div>`;
+  }
+  function gridCats() {
+    if (wide()) return gridCatsAll();
+    const kind = st.type === "income" ? "income" : "expense";
+    let ids = kind === "income" ? (incomeGroup()?.categories || []).map(c => c.id) : cats.filter(id => S.catGroup.get(id)?.kind === "expense");
+    ids = ids.slice(0, 9);
+    if (st.cat && !ids.includes(st.cat)) ids = [st.cat, ...ids.slice(0, 8)];
+    return html`<div class="qgrid">${ids.map(id => {
+      const c = S.cat.get(id), g = S.catGroup.get(id);
+      return html`<button type="button" class="qcell ${st.cat === id ? "on" : ""}" data-cat="${id}" style="--c:${groupColor(g.code)}">${catIco(c.code, g.code, { size: 44 })}<span>${shortCat(c.name)}</span></button>`;
+    })}<button type="button" class="qcell more" data-act="more-cat"><span class="cat-ico" style="--c:var(--text-3);--s:44px">${ico("grid", { size: 20 })}</span><span>Ещё</span></button></div>`;
+  }
+  function gridPeople() {
+    let ppl = allPeople();
+    if (st.type === "loan_back") ppl = ppl.filter(p => p.owed_to_me > 0).sort((a, b) => b.owed_to_me - a.owed_to_me);
+    else {
+      const f = last("pfreq", {});
+      ppl.sort((a, b) => (f[b.id] || 0) - (f[a.id] || 0) || b.owed_to_me - a.owed_to_me || (a.relation === "friend" ? -1 : 1));
+    }
+    ppl = ppl.slice(0, 9);
+    if (st.person && !ppl.some(p => p.id === st.person)) { const p = allPeople().find(x => x.id === st.person); if (p) ppl = [p, ...ppl.slice(0, 8)]; }
+    if (!ppl.length) return html`<div class="note">${ico("info", { size: 18 })}<span>Сейчас никто не должен. Выбери человека через «Ещё».</span></div>`;
+    // два «Армана» — добавим первую букву фамилии
+    const sn = new Map(ppl.map(p => [p.id, shortName(p.display_name)]));
+    const dup = new Set([...sn.values()].filter((v, i, a) => a.indexOf(v) !== i));
+    const label = p => { const s = sn.get(p.id); if (!dup.has(s)) return s; const other = p.display_name.split(/\s+/).find(w => w !== s); return other ? `${s} ${other[0]}.` : s; };
+    return html`<div class="qgrid">${ppl.map(p => html`<button type="button" class="qcell person ${st.person === p.id ? "on" : ""}" data-person="${p.id}">${avatar(p.display_name, p.photo_url, { size: 44 })}<span>${label(p)}</span>${st.type === "loan_back" && p.owed_to_me > 0 ? html`<em>${fmtNum(p.owed_to_me, { decimals: 0 })}</em>` : ""}</button>`)}
+      <button type="button" class="qcell more" data-act="more-person"><span class="cat-ico" style="--c:var(--text-3);--s:44px">${ico("users", { size: 20 })}</span><span>Ещё</span></button></div>`;
+  }
+  function gridFound() {
+    return html`<div class="card found-box">
+      <div class="seg" data-seg="found">${[["0", "Нашёл"], ["1", "Пропало"]].map(([v, l]) => html`<button type="button" class="seg-btn ${String(+!!st.lost) === v ? "on" : ""}" data-act="lost" data-val="${v}">${l}</button>`)}</div>
+      <p class="field-hint" style="margin:8px 0 0">Корректировка, не доход: деньги были (или пропали), а откуда — не помнишь. Не входит ни в доходы, ни в расходы — только в остаток счёта.</p>
+    </div>`;
+  }
+  function gridTransfer() {
+    const a = S.acc.get(st.acc), b = S.acc.get(st.to);
+    return html`<div class="xfer">
+      <button class="pick" data-act="acc-from"><span class="acc-ico">${accIcon(a?.kind)}</span><span class="pick-main"><small>Откуда</small>${a?.name || "—"}</span></button>
+      <button class="xfer-swap icon-btn" data-act="swap" aria-label="Поменять">${ico("swap")}</button>
+      <button class="pick" data-act="acc-to"><span class="acc-ico">${accIcon(b?.kind)}</span><span class="pick-main"><small>${st.type === "saving" ? "Куда отложить" : "Куда"}</small>${b?.name || "выбрать"}</span></button>
+    </div>${st.type === "saving" ? html`<p class="field-hint" style="margin:0">Отложенное${savingsAccount() ? ` лежит на «${savingsAccount().name}»` : ""} — оно уменьшит «можно тратить».</p>` : ""}`;
+  }
+
+  function templatesRow() {
+    if (st.type !== "expense") return "";
+    const tpls = [...(S.meta.templates || [])].sort((a, b) => (b.use_count || 0) - (a.use_count || 0));
+    return html`<div class="chips tpl-row ${wide() ? "wrap" : ""}">${tpls.map(t => {
+      const c = S.cat.get(t.category_id);
+      return chip(t.amount ? raw(`${escH(t.title.replace(/\s*\d[\d\s]*$/, ""))} <b>${fmtNum(t.amount)}</b>`) : t.title, { emoji: catEmoji(c?.code), cls: "tpl", act: "tpl", val: t.id });
+    })}</div>`;
+  }
+
+  function view() {
+    const a = acc();
+    return html`
+      ${panel ? "" : topbar({ title: "Ввод", actions: html`<button class="icon-btn" data-act="mode" aria-label="Написать текстом">${ico(st.mode === "text" ? "keyboard" : "text")}</button><a class="icon-btn" href="#/more" aria-label="Ещё">${ico("grid")}</a>` })}
+      <div class="screen quick ${panel ? "panel" : ""} ${!panel && st.mode !== "text" ? (wide() ? "desk" : "fit") : ""}">
+        ${panel ? html`<div class="panel-head"><b>Быстрый ввод</b><button class="icon-btn" data-act="mode">${ico(st.mode === "text" ? "keyboard" : "text")}</button></div>` : ""}
+        ${wide() && st.mode !== "text" ? html`<div class="q-left">` : ""}
+        <div class="chips type-row ${wide() ? "wrap" : ""}">${TYPES.map(x => chip(x.label, { on: st.type === x.t, act: "type", val: x.t, cls: "accent" }))}</div>
+        ${st.mode === "text" ? textMode() : html`
+          ${templatesRow()}
+          <div class="amount-box ${amount() ? "has" : ""}">
+            <div class="amount-line"><span class="amount-sign">${amount() && !["transfer", "saving"].includes(st.type) ? (signed() > 0 ? "+" : "−") : ""}</span><span class="amount-val" data-amount>${st.cur === "USD" ? "$" : ""}${displayAmount(st.text)}</span>${st.cur === "USD" ? "" : html`<span class="amount-cur">сом</span>`}</div>
+            <div class="amount-meta">
+              <div class="cur-seg" role="group" aria-label="Валюта">${[["KGS", "сом"], ["USD", "$"]].map(([c, l]) => html`<button type="button" class="${st.cur === c ? "on" : ""}" data-act="cur" data-val="${c}">${l}</button>`)}</div>
+              ${["transfer", "saving"].includes(st.type) ? "" : html`<button class="acc-pill" data-act="acc">${accIcon(a?.kind)}<span>${accShort(a)}</span>${ico("chevD", { size: 14 })}</button>`}
+              ${st.date && st.date !== todayStr() ? html`<span class="badge accent">${ico("calendar", { size: 13 })} ${st.date.slice(8)}.${st.date.slice(5, 7)}</span>` : ""}
+              ${st.comment ? html`<span class="badge">${st.comment}</span>` : ""}
+              ${st.one_off ? html`<span class="badge">разовая</span>` : ""}
+            </div>
+            <div class="amount-hint">${hint()}</div>
+          </div>
+          ${wide() ? html`<div class="q-scroll">` : ""}${needCat() ? gridCats() : needPerson() ? gridPeople() : st.type === "found" ? gridFound() : gridTransfer()}${wide() ? html`</div>` : ""}
+          ${wide() ? html`</div><div class="q-right">${keypadHtml({ saveLabel: "Сохранить" })}</div>` : keypadHtml({ saveLabel: "Сохранить" })}
+        `}
+      </div>
+      ${panel ? "" : html`<div class="screen quick-today"><div data-today></div></div>`}`;
+  }
+  function textMode() {
+    return html`<div class="card text-entry">
+      <textarea class="textarea" data-text placeholder="350 кофе&#10;дал Бакыту 3000&#10;Бакыт вернул 5000 на карту" rows="3">${st.freeText || ""}</textarea>
+      <div class="btn-row"><button class="btn btn-lg btn-primary" data-act="parse">${ico("sparkle", { size: 18 })} Разобрать</button></div>
+      <p class="field-hint" style="margin:0">Несколько записей — с новой строки или через «;». Ничего не записывается, пока не нажмёшь «Записать».</p>
+    </div><div data-drafts></div>`;
+  }
+
+  function draw() {
+    render(el, view());
+    syncMain();
+    fit();
+    if (!panel) drawToday();
+  }
+  // блок ввода (типы → клавиатура → «Сохранить») — ровно по видимой высоте над нижней навигацией, без прокрутки:
+  // в Telegram — viewportStableHeight (tg.js → --app-h), иначе окно; клавиатура тянется/сжимается под остаток (CSS .fit)
+  function fit() {
+    if (panel) return;
+    const vh = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--app-h")) || window.innerHeight;
+    const top = el.querySelector(".topbar")?.offsetHeight || 0;
+    const tab = document.querySelector(".tabbar");
+    const tabH = tab && getComputedStyle(tab).display !== "none" ? tab.offsetHeight : 0;
+    el.style.setProperty("--quick-h", `${Math.max(360, Math.floor(vh - top - tabH))}px`);
+  }
+  const onVp = () => fit();
+  const wideMQ = matchMedia("(min-width: 1024px)");
+  function wide() { return !panel && wideMQ.matches; }
+  const onWide = () => draw();
+  wideMQ.addEventListener?.("change", onWide);
+  addEventListener("resize", onVp);
+  addEventListener("budget:viewport", onVp);
+  function syncMain() {
+    if (panel) return;
+    if (st.mode === "keys") tg.main(canSave() ? `Сохранить ${money(signed(), { cur: st.cur })}` : "Сохранить", canSave() ? save : () => tg.haptic("error"), { enabled: canSave() });
+    else tg.main(null);
+    const k = $(".key.save", el);
+    if (k) k.toggleAttribute("disabled", !canSave());
+  }
+  function updateAmountOnly() {
+    const a = $("[data-amount]", el);
+    if (!a) return draw();
+    // перерисуем только блок суммы и сетку (быстро)
+    const box = $(".amount-box", el);
+    const tmp = document.createElement("div");
+    render(tmp, view());
+    box.replaceWith($(".amount-box", tmp));
+    syncMain();
+  }
+
+  async function drawToday() {
+    const host = $("[data-today]", el);
+    if (!host) return;
+    try {
+      const m = thisMonth();
+      const data = await apiGet("operations", { month: m });
+      const ops = applyOps(data.items, { month: m }).filter(o => o.day === todayStr() && !o.deleted_at);
+      const spent = ops.filter(o => o.type === "expense").reduce((s, o) => s + o.amount_kgs, 0);
+      render(host, ops.length ? html`<div class="sec-title"><span>Сегодня</span><span class="amt">${money(spent)}</span></div><div class="card list">${collapseTransfers(ops).slice(0, 12).map(o => opRow(o))}</div>`
+        : html`<div class="today-empty">${ico("sparkle", { size: 16 })} Сегодня ещё ничего не записано</div>`);
+    } catch { host.innerHTML = ""; }
+  }
+
+  async function save() {
+    if (!canSave()) { tg.haptic("error"); return; }
+    const a = amount();
+    const body = { type: st.type, amount: signed(), account_id: st.acc };
+    body.currency = st.cur; // явно: сумма введена в этой валюте
+    if (st.cur === "USD" && st.rate) { body.currency = "USD"; body.rate_e4 = st.rate; }
+    if (needCat()) body.category_id = st.cat;
+    if (st.person) body.person_id = st.person;
+    if (st.comment) body.comment = st.comment;
+    if (st.merchant) body.merchant = st.merchant;
+    if (st.one_off) body.one_off = true;
+    // явно: +3% или без комиссии; fee — в валюте записи (как amount)
+    if (creditVisible()) {
+      if (hasFeature("credit_fee")) body.credit_fee = creditOn();             // ядро само посчитает комиссию
+      else body.fee = creditOn() ? Math.round(amount() * acc().transfer_fee_bp / 10000) : 0; // старое ядро
+    }
+    else if (st.feeOff) body.fee = 0;
+    if (st.type === "loan_out" && st.feeToDebt !== null) body.fee_to_debt = st.feeToDebt;
+    if (["transfer", "saving"].includes(st.type)) {
+      body.counter_account_id = st.to;
+      const B = S.acc.get(st.to);
+      // получатель получает введённую сумму (в своей валюте)
+      body.counter_amount = B.currency === st.cur ? a : B.currency === "KGS" ? toKgs(a) : Math.round(a * 10000 / rateE4());
+    }
+    if (st.date && st.date !== todayStr()) body.ts = `${st.date}T${st.time || "12:00"}:00+06:00`;
+    const label = needCat() ? S.cat.get(st.cat).name : needPerson() ? allPeople().find(p => p.id === st.person)?.display_name : TYPE_VIEW[st.type].short;
+    const res = await createOp(body, { label });
+    tg.haptic("success");
+    setLast("acc_" + st.type, st.acc); setLast("qtype", st.type);
+    if (creditVisible() && st.credit !== null && !plainPurchase()) setLast("credit_funds", st.credit);
+    if (st.cat) bumpCat(st.cat);
+    if (st.person) { const f = last("pfreq", {}); f[st.person] = (f[st.person] || 0) + 1; setLast("pfreq", f); }
+    const msg = `Записал ${money(body.amount, { cur: st.cur })} · ${label}`;
+    toast(navigator.onLine ? msg : `${msg} · отправлю, когда будет сеть`, { action: "Отменить", timeout: 5000, kind: navigator.onLine ? "" : "off", onAction: async () => { await undoCreate(res.key); toast("Отменил"); draw(); } });
+    Object.assign(st, { text: "", cat: null, person: params.person ? st.person : null, comment: "", merchant: null, date: null, time: null, one_off: false, feeOff: false, feeToDebt: null, rate: null, credit: null });
+    draw();
+  }
+
+  // ---------------------------------------------------------------- события
+  on(el, "click", "[data-key]", async b => {
+    const k = b.dataset.key;
+    if (k === "save") return save();
+    if (k === "more") return details();
+    tg.haptic("select");
+    st.text = pressKey(st.text, k);
+    updateAmountOnly();
+  });
+  on(el, "change", 'input[name="credit"]', i => { st.credit = i.checked; tg.haptic("select"); updateAmountOnly(); });
+  // долгое нажатие ⌫ — стереть всё
+  let lp;
+  el.addEventListener("pointerdown", e => { if (e.target.closest("[data-key=back]")) lp = setTimeout(() => { st.text = ""; tg.haptic("medium"); updateAmountOnly(); }, 500); });
+  el.addEventListener("pointerup", () => clearTimeout(lp));
+  el.addEventListener("pointerleave", () => clearTimeout(lp));
+
+  on(el, "click", "[data-act]", async b => {
+    const a = b.dataset.act;
+    if (a === "type") {
+      if (st.type === b.dataset.val) return;
+      st.type = b.dataset.val; st.cat = null; st.lost = false; if (!params.person) st.person = null;
+      st.acc = defAcc();
+      if (st.type === "saving") st.to = savingsAccount()?.id;
+      if (st.type === "transfer") st.to = (freeAccount()?.id !== st.acc ? freeAccount()?.id : null) || null;
+      tg.haptic("select"); draw();
+    }
+    if (a === "lost") { st.lost = b.dataset.val === "1"; tg.haptic("select"); draw(); return; }
+    if (a === "cur") {
+      const c = b.dataset.val; if (c === st.cur) return;
+      st.cur = c; st.rate = null; tg.haptic("select");
+      if (!["transfer", "saving"].includes(st.type)) {
+        if (c === "USD" && acc()?.currency !== "USD") st.acc = S.meta.accounts.find(x => x.currency === "USD")?.id ?? st.acc;
+        if (c === "KGS" && acc()?.currency === "USD") st.acc = defAcc();
+      }
+      draw(); return;
+    }
+    if (a === "rate") {
+      const v = await promptSheet({ title: "Курс этой записи", label: "Сом за $1", value: fmtRate(rateE4()), hint: "Только для этой записи. Общий курс — на «На руках».", ok: "Применить" });
+      const n = parseAmount(v); if (n && n > 1000 && n < 100000) { st.rate = n * 100; draw(); }
+      return;
+    }
+    if (a === "mode") { st.mode = st.mode === "text" ? "keys" : "text"; draw(); if (st.mode === "text") setTimeout(() => $("[data-text]", el)?.focus(), 50); }
+    if (a === "acc" || a === "acc-from") { const id = await pickAccount({ selected: st.acc, amount: amount() || null, type: st.type, person: st.person }); if (id) { st.acc = id; if (st.to === id) st.to = null; if (S.acc.get(id)?.currency === "USD") st.cur = "USD"; draw(); } }
+    if (a === "acc-to") { const id = await pickAccount({ selected: st.to, exclude: st.acc, title: "Куда" }); if (id) { st.to = id; draw(); } }
+    if (a === "swap") { [st.acc, st.to] = [st.to, st.acc]; draw(); }
+    if (a === "to-free") { const mb = freeAccount(); if (mb) { st.acc = mb.id; tg.haptic("select"); draw(); toast(`Перевод с «${mb.name}» — без комиссии`); } }
+    if (a === "more-cat") { const id = await pickCategory({ kind: st.type === "income" ? "income" : "expense", selected: st.cat }); if (id) { st.cat = id; draw(); } }
+    if (a === "more-person") { const id = await pickPerson({ selected: st.person, debtorsFirst: st.type === "loan_back" }); if (id) { selectPerson(id); } }
+    if (a === "tpl") return useTpl(Number(b.dataset.val));
+    if (a === "parse") return parse();
+  });
+  on(el, "click", "[data-cat]", b => {
+    const id = Number(b.dataset.cat);
+    st.cat = st.cat === id ? null : id; tg.haptic("select");
+    updateGrid();
+  });
+  on(el, "click", "[data-person]", b => selectPerson(Number(b.dataset.person)));
+  function selectPerson(id) {
+    st.person = st.person === id ? null : id; tg.haptic("select");
+    if (st.person && st.type === "loan_back" && !amount()) {
+      const p = allPeople().find(x => x.id === id);
+      if (p?.owed_to_me > 0) st.text = toInput(p.owed_to_me);
+    }
+    draw();
+  }
+  function updateGrid() {
+    const tmp = document.createElement("div"); render(tmp, view());
+    const g = $(".qgrid", el); if (g) g.replaceWith($(".qgrid", tmp));
+    const box = $(".amount-box", el); if (box) box.replaceWith($(".amount-box", tmp));
+    syncMain();
+  }
+  on(el, "click", "[data-act=op]", b => {
+    // строка «Сегодня»
+  });
+  on(el, "click", ".row[data-act=op], .row[data-act=xfer]", async b => {
+    const m = thisMonth();
+    const data = await apiGet("operations", { month: m });
+    const all = applyOps(data.items, { month: m });
+    if (b.dataset.act === "xfer") { const x = collapseTransfers(all).find(o => o._xfer && (String(o.id) === b.dataset.id || o.client_id === b.dataset.cid)); if (x) transferSheet(x, { onChanged: draw }); return; }
+    const op = all.find(o => String(o.id) === b.dataset.id || o.client_id === b.dataset.cid);
+    if (op) opSheet(op, { onChanged: draw });
+  });
+
+  async function useTpl(id) {
+    const t = S.meta.templates.find(x => x.id === id);
+    if (!t) return;
+    const typed = amount();
+    if (!t.amount && !typed) {
+      // шаблон без суммы: подставить категорию/человека, ждём сумму
+      st.type = t.type; st.cat = t.category_id; st.person = t.person_id; st.acc = t.account_id || st.acc; st.merchant = t.merchant;
+      st.comment = t.person_id ? (t.comment || "") : st.comment;
+      draw(); tg.haptic("select");
+      const av = $(".amount-box", el); av?.classList.add("pulse"); setTimeout(() => av?.classList.remove("pulse"), 700);
+      toast(`${t.title}: набери сумму`, { timeout: 2000 });
+      return;
+    }
+    const res = await useTemplate(t, typed || t.amount);
+    tg.haptic("success");
+    if (t.category_id) bumpCat(t.category_id);
+    toast(`Записал ${money(-(typed || t.amount))} · ${t.title.replace(/\s*\d[\d\s]*$/, "")}`, { action: "Отменить", timeout: 5000, onAction: async () => { await undoCreate(res.key); toast("Отменил"); draw(); } });
+    st.text = ""; draw();
+  }
+
+  // ---------------------------------------------------------------- подробнее
+  function details() {
+    const today = todayStr();
+    const yest = new Date(new Date(today + "T12:00:00") - 86400000).toISOString().slice(0, 10);
+    const s = openSheet({
+      title: "Подробнее",
+      body: html`<div class="chips">${chip("Сегодня", { on: !st.date || st.date === today, act: "d", val: today })}${chip("Вчера", { on: st.date === yest, act: "d", val: yest })}</div>
+        <div class="form-2"><label class="field"><span class="field-label">Дата</span><input class="input" type="date" name="date" value="${st.date || today}"></label>
+        <label class="field"><span class="field-label">Время</span><input class="input" type="time" name="time" value="${st.time || ""}"></label></div>
+        <label class="field"><span class="field-label">Где / что</span><input class="input" name="merchant" value="${st.merchant || ""}" placeholder="Кофейня, магазин…" autocomplete="off"></label>
+        <label class="field"><span class="field-label">Комментарий</span><input class="input" name="comment" value="${st.comment || ""}" placeholder="за обед с Эрланом" autocomplete="off"></label>
+        ${st.type === "expense" ? toggle("one_off", st.one_off, { label: "Разовая трата", sub: "не входит в средние траты" }) : ""}
+        ${S.acc.get(st.acc)?.transfer_fee_bp && !creditVisible() ? toggle("fee", !st.feeOff, { label: "Комиссия 3% кредитки", sub: "за переводы людям; покупки и QR — без комиссии" }) : ""}
+        ${st.type === "loan_out" ? toggle("ftd", st.feeToDebt ?? S.meta.settings.loan_fee_to_debt, { label: "3% — в долг человека", sub: "как в журнале: займ 3 000 = 3 090" }) : ""}
+        <button class="btn btn-primary btn-lg btn-block" data-ok>Готово</button>`,
+    });
+    on(s.body, "click", "[data-act=d]", b => { s.body.querySelector("[name=date]").value = b.dataset.val; s.body.querySelectorAll("[data-act=d]").forEach(x => x.classList.toggle("on", x === b)); });
+    s.body.querySelector("[data-ok]").onclick = () => {
+      const g = n => s.body.querySelector(`[name=${n}]`);
+      st.date = g("date").value || null; st.time = g("time").value || null;
+      st.merchant = g("merchant").value.trim() || null; st.comment = g("comment").value.trim();
+      if (g("one_off")) st.one_off = g("one_off").checked;
+      if (g("fee")) st.feeOff = !g("fee").checked;
+      if (g("ftd")) st.feeToDebt = g("ftd").checked;
+      s.close(); draw();
+    };
+  }
+
+  // ---------------------------------------------------------------- текстом
+  async function parse() {
+    const ta = $("[data-text]", el);
+    st.freeText = ta.value;
+    if (!ta.value.trim()) return;
+    let res;
+    try { res = isMock() || !navigator.onLine ? localParse(ta.value, { account_id: st.acc }) : await apiPost("quick/parse", { text: ta.value }); }
+    catch { res = localParse(ta.value, { account_id: st.acc }); }
+    st.drafts = res.drafts.map(d => ({ ...d, _ok: false }));
+    drawDrafts();
+  }
+  function drawDrafts() {
+    const host = $("[data-drafts]", el);
+    render(host, html`${(st.drafts || []).map((d, i) => draftCard(d, i))}
+      ${st.drafts?.filter(d => !d._ok).length > 1 ? html`<button class="btn btn-primary btn-lg btn-block" data-dall>${ico("check", { size: 18 })} Записать все (${st.drafts.filter(d => !d._ok).length})</button>` : ""}`);
+  }
+  function draftCard(d, i) {
+    if (d._ok) return html`<div class="card draft done">${ico("checkCircle", { size: 20, cls: "pos" })} <span>${d._label}</span></div>`;
+    const c = S.cat.get(d.category_id), g = c ? S.catGroup.get(c.id) : null;
+    const p = allPeople().find(x => x.id === d.person_id);
+    const a = S.acc.get(d.account_id);
+    const ok = d.amount && !(d.missing || []).filter(m => !(m === "category_id" && d.category_id) && !(m === "person_id" && d.person_id) && !(m === "account_id" && d.account_id)).length;
+    return html`<div class="card draft" data-i="${i}">
+      <div class="draft-top">${catIco(c?.code, g?.code, { size: 40, emoji: c ? undefined : TYPE_VIEW[d.type].emoji, color: c ? undefined : TYPE_VIEW[d.type].color })}
+        <div class="row-main"><div class="row-title">${TYPE_VIEW[d.type].short}${p ? ` · ${p.display_name}` : ""}</div><div class="row-sub">«${d.text}»</div></div>
+        ${d.amount ? amt(d.amount, { cur: d.currency }) : html`<span class="badge warn">нет суммы</span>`}</div>
+      ${d.fee ? html`<div class="row-sub" style="margin:6px 0 0 52px">+3% = ${money(d.fee)}${freeAccount() ? ` · с «${freeAccount().name}» бесплатно` : ""}</div>` : ""}
+      <div class="chips wrap draft-chips">
+        ${d.type === "expense" || d.type === "income" ? html`${[d.category_id, ...(d.category_alternatives || [])].filter(Boolean).slice(0, 4).map(id => chip(S.cat.get(id)?.name, { on: id === d.category_id, act: "dcat", val: `${i}:${id}`, emoji: catEmoji(S.cat.get(id)?.code) }))}${chip("другая…", { act: "dcatmore", val: i, cls: "dashed" })}` : ""}
+        ${(d.person_candidates || []).length ? d.person_candidates.map(id => chip(allPeople().find(x => x.id === id)?.display_name, { on: id === d.person_id, act: "dp", val: `${i}:${id}` })) : ""}
+        ${["loan_out", "loan_back", "for_other", "my_debt"].includes(d.type) && !d.person_id && !(d.person_candidates || []).length ? chip("кто?", { act: "dpmore", val: i, cls: "dashed" }) : ""}
+        ${chip(a ? accShort(a) : "какой счёт?", { act: "dacc", val: i, cls: a ? "" : "dashed" })}
+      </div>
+      <div class="btn-row" style="margin-top:10px"><button class="btn" data-dno="${i}">${ico("x", { size: 18 })} Убрать</button><button class="btn btn-primary" data-dok="${i}" ${ok ? "" : raw("disabled")}>${ico("check", { size: 18 })} Записать</button></div>
+    </div>`;
+  }
+  on(el, "click", "[data-act=dcat]", b => { const [i, id] = b.dataset.val.split(":").map(Number); st.drafts[i].category_id = id; drawDrafts(); });
+  on(el, "click", "[data-act=dcatmore]", async b => { const i = Number(b.dataset.val); const id = await pickCategory({ kind: st.drafts[i].type === "income" ? "income" : "expense" }); if (id) { st.drafts[i].category_id = id; drawDrafts(); } });
+  on(el, "click", "[data-act=dp]", b => { const [i, id] = b.dataset.val.split(":").map(Number); st.drafts[i].person_id = id; drawDrafts(); });
+  on(el, "click", "[data-act=dpmore]", async b => { const i = Number(b.dataset.val); const id = await pickPerson({}); if (id) { st.drafts[i].person_id = id; drawDrafts(); } });
+  on(el, "click", "[data-act=dacc]", async b => { const i = Number(b.dataset.val); const id = await pickAccount({ selected: st.drafts[i].account_id }); if (id) { st.drafts[i].account_id = id; drawDrafts(); } });
+  on(el, "click", "[data-dno]", b => { st.drafts.splice(Number(b.dataset.dno), 1); drawDrafts(); });
+  on(el, "click", "[data-dok]", b => commitDraft(Number(b.dataset.dok)));
+  on(el, "click", "[data-dall]", async () => { for (let i = 0; i < st.drafts.length; i++) if (!st.drafts[i]._ok) await commitDraft(i, true); });
+  async function commitDraft(i, quiet) {
+    const d = st.drafts[i];
+    if (!d.amount) return;
+    const body = { type: d.type, amount: d.amount, account_id: d.account_id };
+    if (d.currency) body.currency = d.currency; // черновик — всегда со своей валютой («$20 мбанк» не станет 20 сом)
+    ["category_id", "person_id", "merchant", "comment"].forEach(k => { if (d[k] != null) body[k] = d[k]; });
+    if (d.type === "income" || d.type === "expense") { if (!body.category_id) return toast("Выбери категорию", { kind: "err" }); }
+    if (["transfer", "saving"].includes(d.type)) return toast("Перевод — через клавиатуру", { kind: "err" });
+    const label = d.text;
+    const r = await createOp(body, { label });
+    d._ok = true; d._label = `Записал: ${d.text}`; d._key = r.key;
+    tg.haptic("success");
+    if (!quiet) toast(`Записал · ${d.text}`, { action: "Отменить", timeout: 5000, onAction: async () => { await undoCreate(r.key); d._ok = false; drawDrafts(); } });
+    drawDrafts();
+    if (st.drafts.every(x => x._ok)) { st.freeText = ""; const ta = $("[data-text]", el); if (ta) ta.value = ""; }
+  }
+
+  draw();
+  const off = onChange(() => { if (!panel) drawToday(); });
+  // клавиатура компьютера: цифры, запятая, Backspace, Enter
+  const onKey = e => {
+    if (st.mode !== "keys" || e.target.closest?.("input,textarea,select") || document.querySelector(".sheet-wrap")) return;
+    if (panel && !el.matches(":hover") && !document.activeElement?.closest?.(".aside")) { /* панель на десктопе — печатаем всегда */ }
+    let k = null;
+    if (/^[0-9]$/.test(e.key)) k = e.key; else if (e.key === "," || e.key === ".") k = ","; else if (e.key === "Backspace") k = "back";
+    if (k) { st.text = pressKey(st.text, k); updateAmountOnly(); e.preventDefault(); }
+    if (e.key === "Enter" && canSave()) { e.preventDefault(); save(); }
+  };
+  if (panel || !window.matchMedia("(min-width: 1280px)").matches) document.addEventListener("keydown", onKey);
+  return () => { off(); document.removeEventListener("keydown", onKey); removeEventListener("resize", onVp); removeEventListener("budget:viewport", onVp); wideMQ.removeEventListener?.("change", onWide); if (!panel) tg.main(null); };
+}
+
+// группа «близкий человек» названа по имени: «Квартира Имя» → «Квартира И.», «Имя прочее» → «Имя»
+function personShort(name) {
+  const flat = /^Квартира (\S)\S*$/.exec(name); if (flat) return `Квартира ${flat[1]}.`;
+  const other = /^(\S+) прочее$/.exec(name); return other ? other[1] : "";
+}
+function shortCat(name) {
+  return ({ "Кафе и рестораны": "Кафе", "Кофе и перекусы": "Кофе", "Угощения и переводы друзьям": "Угостил", "Родители и дом": "Семья", "Компьютерный клуб": "Комп. клуб", "Прочие развлечения": "Развлеч.", "Одежда и парфюм": "Одежда", "Прочие покупки": "Покупки", "Уход за собой": "Уход", "Мобильная связь": "Связь", "Налоги и полис ИП": "Налоги ИП", "Госуслуги и прочее": "Госуслуги", "Комиссия 3% за переводы": "Комиссия", "Прочие сервисы": "Сервисы", "Микропроекты": "Проекты", "Проценты банка": "Проценты", "Прочие доходы": "Прочее", "От семьи": "От семьи", "Билеты и поездки": "Поездки", "Врачи и медцентры": "Врачи", "Не разобрано": "Уточнить" })[name] || personShort(name) || name;
+}
+function escH(s) { return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]); }

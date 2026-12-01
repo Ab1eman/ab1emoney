@@ -1,0 +1,99 @@
+{
+  "_about": "Пример personal.json (всё выдуманное). Настоящий файл — <проект>/data/personal.json или BUDGET_PERSONAL_FILE; в git не входит. Любой раздел можно убрать: без файла приложение тоже работает.",
+  "own_phone": "996700000000",
+  "own_transfer_pattern": "OCT \\*IVAN IVANOV|Иванов И\\. ELQR",
+  "hidden_sender_pattern": "^Иван И",
+  "own_card_tails": [
+    "0000",
+    "1111"
+  ],
+  "own_card_bins": [
+    "000000"
+  ],
+  "income": {
+    "trigger": "работ[аыу]\\s*1|подряд\\w*",
+    "words": [
+      [
+        "компенсац",
+        "income.job1_extra"
+      ],
+      [
+        "работ[аыу]\\s*1",
+        "income.job1"
+      ],
+      [
+        "подряд",
+        "income.job2"
+      ]
+    ],
+    "salary_category": "income.job1",
+    "choices": [
+      "income.job1",
+      "income.job2"
+    ]
+  },
+  "category_names": {
+    "income.job1": "Работа 1",
+    "income.job1_extra": "Работа 1 — компенсации",
+    "income.job2": "Подряд"
+  },
+  "income_rules": [
+    {
+      "field": "description",
+      "pattern": "Пополнение расчётного счёта",
+      "direction": "in",
+      "amount_min": 1000000,
+      "set_type": "income",
+      "set_category_code": "income.job1"
+    }
+  ],
+  "account_words": {
+    "card": [
+      "карта",
+      "дебет"
+    ],
+    "usd_wallet": [
+      "копилка"
+    ]
+  },
+  "parents_pattern": "Пётр Иванович|Мария И|996700000001",
+  "override_people": {
+    "Тимур": "Сариев Тимур"
+  },
+  "override_not_people": [
+    "Магазин у дома"
+  ],
+  "partner": {
+    "full_name": "Айгуль",
+    "rent_pattern": "Гульнара Н",
+    "other_pattern": "Айгуль|Солнышко",
+    "russian_card_comment": "перевод Айгуль на российскую карту 2200…",
+    "excel_group": "Айгуль",
+    "excel_rent": "Квартира Айгуль",
+    "excel_other": "Айгуль прочее",
+    "aliases": {
+      "Гульнара Н.": "Хозяйка квартиры",
+      "Солнышко": "Так подписана в банке"
+    }
+  },
+  "migration": {
+    "my_lender_prefix": "Тилек",
+    "my_lender": "Тилек К.",
+    "landlady_regex": "Гульнара",
+    "for_other_prefix": "Данияр",
+    "for_other_named": "Данияр",
+    "for_other_default": "Эрлан",
+    "control_person": "Асанов Бакыт",
+    "found_comment": "был в кошельке"
+  },
+  "test_parent_name": "Мария Иванова",
+  "saving_rules": [
+    {
+      "field": "any",
+      "pattern": "MyExchange|MYEXCHANGE",
+      "direction": "out",
+      "set_type": "saving",
+      "set_comment": "перевод на накопительный счёт = отложил"
+    }
+  ]
+}

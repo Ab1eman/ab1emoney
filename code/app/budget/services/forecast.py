@@ -1,0 +1,178 @@
+"""«На руках» (а)/(б), средние обычные траты, «можно тратить» (contract.md §6.4, §6.5)."""
+from __future__ import annotations
+
+import sqlite3
+
+from budget import money, timeutil
+from budget.services import accounts, common, debts, plan, rates, settings
+
+
+def avg_window(conn: sqlite3.Connection, month: str) -> list[str]:
+    """N последних полных месяцев до month (завершённый month входит в своё окно)."""
+    n = settings.get(conn, "avg_window_months")
+    current = timeutil.current_month()
+    end = timeutil.add_months(month, 1) if month < current else min(month, current)
+    return timeutil.months_before(end, n)
+
+
+def months_with_data(conn: sqlite3.Connection, months: list[str]) -> list[str]:
+    return [m for m in months if common.scalar(
+        conn, "SELECT 1 FROM operations WHERE month=? AND deleted_at IS NULL LIMIT 1", (m,))]
+
+
+def regular_spend(conn: sqlite3.Connection, month: str, threshold: int) -> int:
+    """Обычные траты: без категорий вне средних, разовых и одиночных крупных."""
+    return -common.scalar(conn, "SELECT COALESCE(SUM(amount_kgs),0) FROM v_ops WHERE type='expense' AND month=? "
+                                "AND one_off=0 AND cat_in_avg=1 AND -amount_kgs < ?", (month, threshold))
+
+
+def excluded_note(conn: sqlite3.Connection, threshold: int) -> str:
+    groups = [r["name"] for r in conn.execute(
+        "SELECT name FROM category_groups WHERE kind='expense' AND in_avg=0 ORDER BY sort, id")]
+    cats = [r["name"] for r in conn.execute(
+        "SELECT c.name FROM categories c JOIN category_groups g ON g.id=c.group_id WHERE g.kind='expense' "
+        "AND g.in_avg=1 AND c.in_avg=0 ORDER BY c.sort, c.id")]
+    names = ", ".join(groups + cats)
+    head = f"без: {names}; " if names else "без "
+    return f"{head}разовых трат и трат от {money.format_som(threshold)}"
+
+
+def avg_spend(conn: sqlite3.Connection, month: str, days_left: int) -> dict:
+    threshold = settings.get(conn, "avg_one_off_threshold")
+    window = months_with_data(conn, avg_window(conn, month))
+    total = sum(regular_spend(conn, m, threshold) for m in window)
+    total_days = sum(timeutil.days_in(m) for m in window)
+    per_month = money.div_round(total, len(window)) if window else 0
+    per_day = money.div_round(total, total_days) if total_days else 0
+    per_day = max(per_day, 0)
+    return {"months": window, "per_month": per_month, "per_day": per_day, "days_left": days_left,
+            "remaining": per_day * days_left, "excluded_note": excluded_note(conn, threshold)}
+
+
+def _line(title: str, amount: int | None, currency: str, amount_kgs: int, on: str | None, status: str,
+          included: bool, entity: str, ident: int) -> dict:
+    return {"title": title, "amount": amount, "currency": currency, "amount_kgs": amount_kgs, "date": on,
+            "status": status, "included": included, "ref": {"entity": entity, "id": ident}}
+
+
+def _block(items: list[dict]) -> dict:
+    return {"total": sum(i["amount_kgs"] for i in items if i["included"]), "items": items}
+
+
+def forecast(conn: sqlite3.Connection, month: str | None = None) -> dict:
+    """ForecastOut. Ожидания из планов должны быть уже созданы (plan.create_plan_incomes)."""
+    month = month or timeutil.current_month()
+    today = timeutil.today()
+    now = timeutil.now_ts()
+    days_left = timeutil.days_left(month, today)
+    rate = rates.effective(conn, today)
+    warnings: list[dict] = []
+
+    def kgs(amount: int, currency: str) -> int:
+        return money.convert(amount, currency, rates.rate_e4(conn, currency, today))
+
+    accs = common.rows(conn, "SELECT * FROM accounts WHERE is_archived=0 ORDER BY sort, id")
+    balance_items, credit_items = [], []
+    for acc in accs:
+        out = accounts.account_out(conn, acc, now)
+        if acc["kind"] == "credit_card":
+            used = out["credit_used"]
+            credit_items.append(_line(f"{acc['name']} — погасить целиком", used, acc["currency"],
+                                      kgs(used, acc["currency"]), None, "due", True, "account", acc["id"]))
+        elif acc["in_forecast"]:
+            balance_items.append(_line(acc["name"], out["balance"], acc["currency"], out["balance_kgs"], None,
+                                       "balance", True, "account", acc["id"]))
+
+    income_items = []
+    for e in plan.income_rows(conn, month):
+        if e["status"] == "cancelled":
+            continue
+        waiting = e["status"] == "expected"
+        income_items.append(_line(e["title"], e["amount"], e["currency"], plan.income_out(conn, e)["amount_kgs"],
+                                  e["window_from"], e["status"],
+                                  waiting and bool(e["include_in_forecast"]), "expected_income", e["id"]))
+
+    return_items = []
+    left_to_expect: dict[int, int] = {}
+    promise_rows = common.rows(conn, "SELECT * FROM promises WHERE status='open' ORDER BY id")
+    for p in promise_rows:
+        due = (p["due_from"] or p["due_to"] or "")[:7]
+        due_end = (p["due_to"] or p["due_from"] or "")[:7]
+        if due and not (due <= month <= due_end):
+            continue
+        out = debts.promise_out(conn, p)
+        pid = p["person_id"]
+        if pid not in left_to_expect:
+            left_to_expect[pid] = max(debts.owed(conn, pid)[0], 0)
+        amount = min(out["expected_amount"], left_to_expect[pid])   # не больше самого долга
+        if amount < debts.DUST:
+            continue
+        left_to_expect[pid] -= amount
+        title = f"{out['person_name']} — {p['text'] or 'обещал вернуть'}"
+        return_items.append(_line(title, amount, "KGS", amount, p["due_from"], "expected",
+                                  bool(p["include_in_forecast"]), "promise", p["id"]))
+
+    obligation_items = []
+    for ob in plan.obligation_rows(conn):
+        due = plan.due_in(ob, month)
+        if not due or not ob["mandatory"]:
+            continue
+        state = plan.payment_state(conn, ob, month)
+        counted = bool(ob["include_in_forecast"])
+        amount_kgs = 0 if ob["amount"] is None else kgs(ob["amount"], ob["currency"])
+        if state == "paid":
+            status, included = "paid", False
+        elif state == "skipped":
+            status, included = "excluded", False
+        elif ob["amount"] is None:
+            status, included = "unknown_amount", counted
+            if counted:
+                warnings.append({"code": "amount_unknown", "ref": {"entity": "obligation", "id": ob["id"]},
+                                 "text": f"У платежа «{ob['title']}» нет суммы — в прогноз не вошёл."})
+        else:
+            status, included = "due", counted
+        obligation_items.append(_line(ob["title"], ob["amount"], ob["currency"], amount_kgs, str(due), status,
+                                      included, "obligation", ob["id"]))
+
+    purchase_items = []
+    for p in plan.purchase_rows(conn):
+        if p["target_month"] != month or p["status"] != "planned":
+            continue
+        unknown = p["amount"] is None
+        if unknown and p["include_in_forecast"]:
+            warnings.append({"code": "amount_unknown", "ref": {"entity": "purchase", "id": p["id"]},
+                             "text": f"У покупки «{p['title']}» нет суммы — в прогноз не вошла."})
+        purchase_items.append(_line(p["title"], p["amount"], p["currency"],
+                                    0 if unknown else kgs(p["amount"], p["currency"]), None,
+                                    "unknown_amount" if unknown else "planned", bool(p["include_in_forecast"]),
+                                    "purchase", p["id"]))
+
+    balances, incomes, returns = _block(balance_items), _block(income_items), _block(return_items)
+    obligations, credit, purchases = _block(obligation_items), _block(credit_items), _block(purchase_items)
+    on_hand_a = (balances["total"] + incomes["total"] + returns["total"]
+                 - obligations["total"] - credit["total"] - purchases["total"])
+    avg = avg_spend(conn, month, days_left)
+    on_hand_b = on_hand_a - avg["remaining"]
+    saved, saved_source = plan.saved_for(conn, month)
+    spendable = on_hand_a - saved
+    after_regular = on_hand_b - saved
+
+    if rate["source"] == "manual":
+        text = f"Курс $ ручной: {money.format_rate(rate['rate_e4'])} с {timeutil.ru_date(rate['date'])}."
+        nbkr = rates.rates_out(conn, today)["nbkr"]
+        text += (f" У НБКР — {money.format_rate(nbkr['rate_e4'])}." if nbkr
+                 else " Автокурс НБКР ещё не загружен.")
+        warnings.append({"code": "rate_manual", "ref": None, "text": text})
+    elif rate["source"] == "fallback":
+        warnings.append({"code": "rate_fallback", "ref": None,
+                         "text": f"Курса $ нет — считаю по запасному {money.format_rate(rate['rate_e4'])}."})
+
+    def per_day(value: int) -> int:
+        return value // days_left if days_left else 0
+
+    return {"month": month, "as_of": now, "days_left": days_left, "rate": rate, "balances": balances,
+            "incomes": incomes, "returns": returns, "obligations": obligations, "credit_payoff": credit,
+            "purchases": purchases, "on_hand_a": on_hand_a, "avg_spend": avg, "on_hand_b": on_hand_b,
+            "saved": saved, "saved_source": saved_source, "spendable": spendable,
+            "spendable_per_day": per_day(spendable), "after_regular": after_regular,
+            "after_regular_per_day": per_day(after_regular), "warnings": warnings}

@@ -1,0 +1,96 @@
+/* Публичная выписка по задолженности (отзыв №24). Свои стили: страница не тянет основное приложение.
+   Палитра — как в приложении (Things): светлая/тёмная по системе. Телефон в первую очередь. */
+:root {
+  --bg: #F6F7F8; --surface: #FFFFFF; --surface-2: #F0F2F5; --surface-3: #E3E7EC; --line: #E4E7EB;
+  --text: #222; --text-2: #4A5563; --text-3: #7A8594;
+  --accent: #2E80F2; --pos: #1E9E52; --neg: #E03A40; --warn: #D9822B;
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Inter", "Helvetica Neue", Arial, sans-serif;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #181C20; --surface: #1C2127; --surface-2: #282C34; --surface-3: #35393E; --line: #2C313C;
+    --text: #DADADA; --text-2: #BEC6CF; --text-3: #8B95A1; --accent: #79A9EC; --pos: #44CF6E; --neg: #FB464C; --warn: #E9973F; }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--font); -webkit-text-size-adjust: 100%; }
+body { font-size: 15px; line-height: 1.45; }
+.sh-page { max-width: 640px; margin: 0 auto; padding: max(16px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 12px; }
+.sh-loading { display: flex; align-items: center; gap: 10px; color: var(--text-3); padding: 40px 0; justify-content: center; }
+.sh-spin { width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--surface-3); border-top-color: var(--accent); animation: sh-spin .8s linear infinite; }
+@keyframes sh-spin { to { transform: rotate(360deg); } }
+
+.sh-brand { display: flex; align-items: center; gap: 12px; padding: 4px 2px 0; }
+.sh-logo { width: 40px; height: 40px; border-radius: 11px; background: linear-gradient(135deg, #3D8BF2, #2563C9); color: #fff; font-weight: 800; font-size: 20px; display: grid; place-items: center; }
+.sh-brand-name { font-weight: 800; font-size: 17px; letter-spacing: -.01em; }
+.sh-brand-sub { font-size: 13px; color: var(--text-3); text-transform: uppercase; letter-spacing: .06em; font-weight: 650; }
+.sh-asof { margin: -2px 2px 2px; font-size: 13px; color: var(--text-3); }
+
+.sh-card { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 16px; }
+.sh-card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font-weight: 700; margin-bottom: 8px; }
+.sh-k { font-size: 12.5px; color: var(--text-3); font-weight: 650; text-transform: uppercase; letter-spacing: .05em; }
+.sh-muted { color: var(--text-3); font-size: 13px; font-weight: 500; }
+.pos { color: var(--pos); } .neg { color: var(--neg); } .warn { color: var(--warn); }
+
+.sh-hero { display: flex; flex-direction: column; gap: 4px; border-top: 4px solid var(--accent); }
+.sh-name { font-size: 20px; font-weight: 750; margin-bottom: 8px; }
+.sh-big { font-size: 38px; font-weight: 800; letter-spacing: -.02em; font-variant-numeric: tabular-nums; line-height: 1.15; }
+.sh-totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin-top: 12px; }
+.sh-totals > div { background: var(--surface-2); border-radius: 12px; padding: 8px 10px; display: flex; flex-direction: column; }
+.sh-totals span { font-size: 12.5px; color: var(--text-3); }
+.sh-totals b { font-variant-numeric: tabular-nums; font-size: 15.5px; }
+
+.sh-promise { border-left: 4px solid var(--accent); }
+.sh-promise.late { border-left-color: var(--neg); }
+.sh-promise-main { font-size: 17px; font-weight: 700; margin: 4px 0 2px; font-variant-numeric: tabular-nums; }
+.sh-badge { display: inline-block; font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--neg) 14%, transparent); margin-top: 4px; }
+
+.sh-rel { display: flex; align-items: center; gap: 14px; }
+.sh-gauge { position: relative; flex: 0 0 auto; }
+.sh-gauge .chart { width: 110px; }
+.sh-score { position: absolute; left: 0; right: 0; bottom: 2px; text-align: center; font-weight: 800; font-size: 20px; }
+.sh-rel-t { font-size: 16px; font-weight: 700; margin: 2px 0; }
+
+.sh-axis { display: flex; justify-content: space-between; font-size: 12px; color: var(--text-3); margin-top: 2px; }
+
+.sh-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 14px; }
+.sh-table th { text-align: left; font-size: 12px; color: var(--text-3); font-weight: 650; text-transform: uppercase; letter-spacing: .04em; padding: 6px 4px; border-bottom: 1px solid var(--line); }
+.sh-table td { padding: 9px 4px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.sh-table tr:last-child td { border-bottom: 0; }
+.sh-table .r { text-align: right; white-space: nowrap; }
+.sh-table tr.forgiven td:nth-child(2) { color: var(--text-2); }
+@media (max-width: 400px) { .sh-table { font-size: 13px; } .sh-table th:nth-child(4), .sh-table td:nth-child(4) { padding-left: 8px; } }
+
+.sh-foot { font-size: 12.5px; color: var(--text-3); padding: 4px 2px; }
+.sh-foot p { margin: 0 0 4px; }
+
+.sh-invalid { text-align: center; padding: 32px 20px; }
+.sh-invalid h1 { font-size: 20px; margin: 10px 0 6px; }
+.sh-invalid p { color: var(--text-2); margin: 0 0 6px; }
+.sh-invalid-ico { color: var(--text-3); }
+
+/* графики (копия нужного из app.css: интерактив chartfx.js) */
+.chart { width: 100%; display: block; overflow: visible; }
+.chart text { font-family: var(--font); fill: var(--text-3); font-size: 11px; }
+.chart .grid { stroke: var(--line); stroke-width: 1; }
+.chart.fx [data-tip] { cursor: pointer; outline: none; }
+.chart.fx .fx-hitbox:focus-visible { fill: color-mix(in srgb, var(--accent) 10%, transparent); }
+.chart.fx .fx-guide .fx-gl { stroke: var(--text-3); stroke-width: 1; stroke-dasharray: 3 3; }
+.chart.fx .fx-guide .fx-dot { stroke: var(--surface); stroke-width: 2; }
+.chart.fx .fx-line { animation: fx-wipe .9s ease-out both; }
+@keyframes fx-wipe { from { clip-path: inset(-10px 100% -10px -10px); } to { clip-path: inset(-10px -10px -10px -10px); } }
+.chart.fx .fx-area { animation: fx-fade .6s .25s both; }
+@keyframes fx-fade { from { opacity: 0; } }
+.chart-pop { position: fixed; left: 0; top: 0; z-index: 10; pointer-events: none; max-width: min(280px, calc(100vw - 16px));
+  background: var(--surface); color: var(--text); border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .22); font-size: 13px; line-height: 1.35; display: flex; flex-direction: column; gap: 2px; }
+.chart-pop[hidden] { display: none; }
+.chart-pop .cp-title { font-weight: 750; }
+.chart-pop .cp-row { display: flex; justify-content: space-between; gap: 14px; color: var(--text-2); }
+.chart-pop .cp-row b { color: var(--text); white-space: nowrap; }
+.chart-pop .cp-row b.pos { color: var(--pos); } .chart-pop .cp-row b.neg { color: var(--neg); }
+.chart-pop .cp-note { color: var(--text-3); font-size: 12px; }
+@media (prefers-reduced-motion: reduce) { .chart.fx *, .sh-spin { animation: none !important; transition: none !important; } }
+@media print { .sh-page { max-width: none; } .chart-pop { display: none; } }
+.sh-table th { white-space: normal; line-height: 1.25; vertical-align: bottom; }
+.sh-table .nw { white-space: nowrap; }
+@media (max-width: 380px) { .sh-card { padding: 14px 12px; } .sh-table td, .sh-table th { padding-left: 3px; padding-right: 3px; } }

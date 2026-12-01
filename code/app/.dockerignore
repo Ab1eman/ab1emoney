@@ -1,0 +1,8 @@
+*
+!requirements.txt
+!budget/
+!web/
+budget/migrate/seed/
+**/__pycache__/
+**/*.pyc
+web/styleguide.html

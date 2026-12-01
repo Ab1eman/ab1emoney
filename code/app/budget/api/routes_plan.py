@@ -1,0 +1,167 @@
+"""/obligations, /incomes, /income-plans, /purchases, /limits, /limits/status, PUT /months/{m}/plan."""
+from __future__ import annotations
+
+from fastapi import APIRouter, Request
+
+from budget import schemas as S
+from budget.api import common as api
+from budget.services import forecast, plan
+
+router = APIRouter()
+
+
+# ---------------------------------------------------------------- обязательные
+@router.get("/obligations")
+def list_obligations(request: Request):
+    return api.respond(S.Page[S.ObligationOut], api.page(api.read(request, plan.list_obligations)))
+
+
+@router.post("/obligations")
+def create_obligation(request: Request, body: S.ObligationIn):
+    return api.write(request, lambda c, a: plan.create_obligation(c, body.model_dump(), a),
+                     model=S.ObligationOut, body=body, status=201)
+
+
+@router.patch("/obligations/{ident}")
+def patch_obligation(request: Request, ident: int, body: S.ObligationPatch):
+    return api.write(request, lambda c, a: plan.patch_obligation(c, ident, api.sent(body), a),
+                     model=S.ObligationOut, body=body)
+
+
+@router.delete("/obligations/{ident}")
+def delete_obligation(request: Request, ident: int):
+    return api.write(request, lambda c, a: plan.delete_obligation(c, ident, a))
+
+
+@router.post("/obligations/{ident}/paid")
+def obligation_paid(request: Request, ident: int, body: S.ObligationPaidIn):
+    return api.write(request, lambda c, a: plan.mark_paid(c, ident, body.model_dump(), a),
+                     model=S.ObligationOut, body=body)
+
+
+@router.delete("/obligations/{ident}/paid")
+def obligation_unpaid(request: Request, ident: int, period: str):
+    return api.write(request, lambda c, a: plan.unmark_paid(c, ident, period, a), model=S.ObligationOut)
+
+
+# ---------------------------------------------------------------- доходы
+@router.get("/incomes")
+def list_incomes(request: Request, month: str | None = None, include_cancelled: bool = False):
+    if month:
+        plan.check_month(month)
+        api.ensure_months(request, [month])
+    else:
+        api.ensure_months(request, [api.today_month()])
+    data = api.read(request, lambda c: plan.list_incomes(c, month, include_cancelled))
+    return api.respond(S.Page[S.ExpectedIncomeOut], api.page(data))
+
+
+@router.post("/incomes")
+def create_income(request: Request, body: S.ExpectedIncomeIn):
+    return api.write(request, lambda c, a: plan.create_income(c, body.model_dump(), a),
+                     model=S.ExpectedIncomeOut, body=body, status=201)
+
+
+@router.patch("/incomes/{ident}")
+def patch_income(request: Request, ident: int, body: S.ExpectedIncomePatch):
+    return api.write(request, lambda c, a: plan.patch_income(c, ident, api.sent(body), a),
+                     model=S.ExpectedIncomeOut, body=body)
+
+
+@router.delete("/incomes/{ident}")
+def delete_income(request: Request, ident: int):
+    return api.write(request, lambda c, a: plan.delete_income(c, ident, a))
+
+
+@router.post("/incomes/{ident}/receive")
+def receive_income(request: Request, ident: int, body: S.ReceiveIncomeIn):
+    return api.write(request, lambda c, a: plan.receive_income(c, ident, body.model_dump(), a),
+                     model=S.ExpectedIncomeOut, body=body)
+
+
+# ---------------------------------------------------------------- повторяющиеся доходы
+@router.get("/income-plans")
+def list_income_plans(request: Request):
+    return api.respond(S.Page[S.IncomePlanOut], api.page(api.read(request, plan.list_income_plans)))
+
+
+@router.post("/income-plans")
+def create_income_plan(request: Request, body: S.IncomePlanIn):
+    return api.write(request, lambda c, a: plan.create_income_plan(c, body.model_dump(), a),
+                     model=S.IncomePlanOut, body=body, status=201)
+
+
+@router.patch("/income-plans/{ident}")
+def patch_income_plan(request: Request, ident: int, body: S.IncomePlanPatch):
+    return api.write(request, lambda c, a: plan.patch_income_plan(c, ident, api.sent(body), a),
+                     model=S.IncomePlanOut, body=body)
+
+
+@router.delete("/income-plans/{ident}")
+def delete_income_plan(request: Request, ident: int):
+    return api.write(request, lambda c, a: plan.delete_income_plan(c, ident, a))
+
+
+# ---------------------------------------------------------------- покупки
+@router.get("/purchases")
+def list_purchases(request: Request):
+    return api.respond(S.Page[S.PurchaseOut], api.page(api.read(request, plan.list_purchases)))
+
+
+@router.post("/purchases")
+def create_purchase(request: Request, body: S.PurchaseIn):
+    return api.write(request, lambda c, a: plan.create_purchase(c, body.model_dump(), a),
+                     model=S.PurchaseOut, body=body, status=201)
+
+
+@router.patch("/purchases/{ident}")
+def patch_purchase(request: Request, ident: int, body: S.PurchasePatch):
+    return api.write(request, lambda c, a: plan.patch_purchase(c, ident, api.sent(body), a),
+                     model=S.PurchaseOut, body=body)
+
+
+@router.delete("/purchases/{ident}")
+def delete_purchase(request: Request, ident: int):
+    return api.write(request, lambda c, a: plan.delete_purchase(c, ident, a))
+
+
+# ---------------------------------------------------------------- лимиты
+@router.get("/limits/status")
+def limits_status(request: Request, month: str | None = None):
+    month = plan.check_month(month or api.today_month())
+    return api.respond(S.LimitsStatusOut, api.read(request, lambda c: plan.limits_status(c, month)))
+
+
+@router.get("/limits")
+def list_limits(request: Request):
+    return api.respond(S.Page[S.LimitOut], api.page(api.read(request, plan.list_limits)))
+
+
+@router.post("/limits")
+def create_limit(request: Request, body: S.LimitIn):
+    return api.write(request, lambda c, a: plan.create_limit(c, body.model_dump(), a),
+                     model=S.LimitOut, body=body, status=201)
+
+
+@router.patch("/limits/{ident}")
+def replace_limit(request: Request, ident: int, body: S.LimitIn):
+    return api.write(request, lambda c, a: plan.replace_limit(c, ident, body.model_dump(), a),
+                     model=S.LimitOut, body=body)
+
+
+@router.delete("/limits/{ident}")
+def delete_limit(request: Request, ident: int):
+    return api.write(request, lambda c, a: plan.delete_limit(c, ident, a))
+
+
+# ---------------------------------------------------------------- «отложил»
+@router.put("/months/{month}/plan")
+def month_plan(request: Request, month: str, body: S.MonthPlanIn):
+    plan.check_month(month)
+    api.ensure_months(request, [month])
+
+    def save(conn, actor):
+        plan.set_month_plan(conn, month, body.saved_amount, actor)
+        return forecast.forecast(conn, month)
+
+    return api.write(request, save, model=S.ForecastOut, body=body)

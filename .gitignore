@@ -1,0 +1,49 @@
+# Ab1emoney — в git только код и документация без личных данных.
+# Всё личное (база, выписки, фикстуры с настоящими операциями, заметки потока) остаётся на ПК владельца.
+# Новый файл с именами людей или суммами — сюда, до коммита (проверка: git grep, см. deploy/README.md).
+
+# корень: открыто только перечисленное
+/*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/LICENSE
+!/code/
+!/docs/
+!/deploy/
+
+# docs: только контракт и схема (examples и fixtures — из настоящих данных)
+/docs/*
+!/docs/contract.md
+!/docs/schema.sql
+
+# code: только приложение (code/excel-pipeline — конвейер книги владельца, правила с именами)
+/code/*
+!/code/app/
+
+# приложение: секреты, окружение, данные владельца
+/code/app/.env
+/code/app/.venv/
+/code/app/budget/migrate/seed/
+# разовый перенос личных данных владельца (его книга, выписки, счета) — только локально
+/code/app/budget/migrate/initial.py
+/code/app/budget/migrate/wave4.py
+/code/app/tests/importer/compare_a.py
+/code/app/data/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# тесты на настоящих данных (имена и суммы владельца) — только локально
+/code/app/tests/core/test_api_write.py
+/code/app/tests/core/test_golden.py
+/code/app/tests/core/test_credit_fee.py
+/code/app/tests/core/test_migrate.py
+/code/app/tests/core/test_usd.py
+/code/app/tests/core/test_wave4.py
+/code/app/tests/bot/test_bot.py
+/code/app/tests/importer/test_plan.py
+/code/app/tests/importer/test_real_statements.py
+
+# деплой: настоящие .env и копии с сервера
+/deploy/*.env

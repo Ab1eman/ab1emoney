@@ -1,0 +1,172 @@
+<!doctype html>
+<!-- Витрина блоков дизайн-системы «Бюджет» (B3). Открыть: …/code/app/web/styleguide.html ; ?theme=dark — тёмная. -->
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Ab1emoney — витрина блоков</title>
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="css/app.css">
+  <style>
+    .sg { max-width: 760px; width: 100%; margin: 0 auto; }
+    .sg-h { font-size: 26px; font-weight: 800; letter-spacing: -.02em; }
+    .sg-sec { font-size: 12px; font-weight: 800; color: var(--accent); text-transform: uppercase; letter-spacing: .08em; margin-top: 14px; }
+    .sw { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+    .sw div { border-radius: 14px; height: 58px; box-shadow: inset 0 0 0 1px var(--line); display: flex; align-items: flex-end; padding: 6px 8px; font-size: 10.5px; font-weight: 700; }
+    .tabbar.static { position: static; border-radius: 20px; border: 1px solid var(--line); height: var(--tab-h); padding: 0; }
+    .toast.static { position: static; opacity: 1; transform: none; }
+    .sheet.static { position: static; transform: none; border-radius: 26px; box-shadow: var(--shadow-1); border: 1px solid var(--line); }
+    .type-scale > div { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 10px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+    .type-scale span.k { font-size: 12px; color: var(--text-3); }
+    .demo-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  </style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar"><h1>Витрина блоков <span class="sub">B3 · v1</span></h1>
+    <div class="topbar-actions"><button class="icon-btn" id="theme" aria-label="Тема"></button></div></header>
+  <main class="screen sg" id="sg"></main>
+</div>
+<script type="module">
+import { html, raw, render, ico, amt, catIco, avatar, row, empty, skeletonRows, skeletonHero, seg, chip, toggle, bar, badge, sectionTitle, toast, openSheet } from "./js/ui.js";
+import { donut, barsIncomeExpense, lineDaily, stepLine, gauge } from "./js/charts.js";
+import { GROUP_COLORS, CAT_EMOJI, catEmoji } from "./js/cats.js";
+// подписи — русские названия, как в /meta (коды — только в данных)
+const CAT_NAMES = { "income.salary": "Зарплата", "food.cafe": "Кафе", "food.coffee": "Кофе", "food.groceries": "Продукты", "food.treats": "Угостил", "transport.bus": "Автобус", "transport.taxi": "Такси", "family.parents": "Семья", "subs.other": "Сервисы", "fun.games": "Игры", "fun.club": "Комп. клуб", "fun.other": "Развлеч.", "shop.tech": "Техника", "shop.clothes": "Одежда", "shop.other": "Покупки", "health.pharmacy": "Аптека", "health.care": "Уход", "health.doctors": "Врачи", "comm.mobile": "Связь", "gov.ip_tax": "Налоги ИП", "gov.other": "Госуслуги", "bank.fee3": "Комиссия 3%", "bank.service": "Обслуживание", "edu.courses": "Обучение", "other.cash": "Наличные", "other.other": "Прочее", "other.unsorted": "Не разобрано", "travel.trips": "Поездки" };
+import { setToday } from "./js/format.js";
+
+setToday("2026-12-01");
+const q = new URLSearchParams(location.search);
+if (q.get("theme")) document.documentElement.dataset.theme = q.get("theme");
+const themeBtn = document.getElementById("theme");
+const setIco = () => render(themeBtn, ico(document.documentElement.dataset.theme === "dark" ? "sun" : "moon"));
+setIco();
+themeBtn.onclick = () => { const r = document.documentElement; r.dataset.theme = r.dataset.theme === "dark" ? "light" : "dark"; setIco(); };
+
+const groups = [["food","Еда"],["transport","Транспорт"],["family","Семья"],["subs","Подписки"],["fun","Развлечения"],["shop","Покупки"],["health","Здоровье"],["comm","Связь"],["gov","ИП и гос"],["bank","Банк"],["edu","Обучение"],["travel","Путешествия"],["other","Прочее"],["income","Доходы"]];
+const donutItems = [["food",1800000],["family",900000],["subs",600000],["shop",500000],["health",350000],["gov",300000],["transport",250000],["fun",200000],["other",150000],["bank",80000],["comm",50000]].map(([k,v]) => ({ key: k, value: v, color: GROUP_COLORS[k] }));
+const months = [["2026-06",5000000,4200000],["2026-07",6000000,5100000],["2026-08",6000000,6400000],["2026-09",6500000,5800000],["2026-10",6500000,4900000],["2026-11",7000000,5300000],["2026-12",0,300000]].map(([month,income,expense]) => ({ month, income, expense }));
+const daily = Array.from({ length: 30 }, (_, i) => ({ day: `2026-11-${String(i + 1).padStart(2, "0")}`, value: Math.round((1500 + Math.sin(i * 1.3) * 1100 + (i % 7 === 5 ? 6000 : 0) + (i === 18 ? 8400 : 0)) * 100) }));
+const debtLine = [["2026-06-01",0],["2026-07-15",1000000],["2026-08-01",500000],["2026-09-30",2000000],["2026-10-20",1000000],["2026-11-28",1500000]].map(([date,value]) => ({ date, value }));
+
+render(document.getElementById("sg"), html`
+  <div class="card"><div class="sg-h">Ab1emoney — витрина</div><p class="dim" style="margin-top:6px">Блоки интерфейса PWA и Telegram Mini App. Телефон первым делом, одной рукой, светлая и тёмная темы, суммы «12 345 сом».</p></div>
+
+  <div class="sg-sec">Цвета</div>
+  <div class="sw">${[["--bg","фон"],["--surface","карточка"],["--surface-2","поле"],["--text","текст"],["--accent","акцент"],["--pos","плюс"],["--neg","минус"],["--warn","внимание"]].map(([v,n]) => html`<div style="background:var(${v});color:${v === "--text" || v === "--accent" || v === "--pos" || v === "--neg" || v === "--warn" ? "#fff" : "var(--text-2)"}">${n}</div>`)}</div>
+  <div class="chips wrap">${groups.map(([c,n]) => html`<span class="chip" style="box-shadow:inset 0 0 0 1px var(--line)"><i style="width:10px;height:10px;border-radius:3px;background:${GROUP_COLORS[c]}"></i>${n}</span>`)}</div>
+
+  <div class="sg-sec">Шрифт и суммы</div>
+  <div class="card type-scale">
+    <div><span class="amt big">192 801<small>&nbsp;сом</small></span><span class="k">44 · главная цифра</span></div>
+    <div><span class="amt lg">65 580<small>&nbsp;сом</small></span><span class="k">26 · итог</span></div>
+    <div><span class="amt md">12 344,93<small>&nbsp;сом</small></span><span class="k">19 · карточка</span></div>
+    <div>${amt(-35000)} ${amt(5000000)} ${amt(-150000)} ${amt(1250, { cur: "USD" })}<span class="k">15 · строки</span></div>
+    <div><span style="font-size:22px;font-weight:750">Заголовок экрана</span><span class="k">22 · 750</span></div>
+    <div><span style="font-weight:600">Строка списка · 28.11 · Ноябрь 2026</span><span class="k">15.5 · 600</span></div>
+  </div>
+
+  <div class="sg-sec">Кнопки</div>
+  <div class="card" style="display:flex;flex-direction:column;gap:10px">
+    <div class="btn-row"><button class="btn btn-primary btn-lg">Сохранить</button><button class="btn btn-lg">Отмена</button></div>
+    <div class="demo-row"><button class="btn btn-soft">${ico("handCoins",{size:18})} Дал</button><button class="btn btn-soft">${ico("arrowDown",{size:18})} Вернул</button><button class="btn btn-ghost">${ico("send",{size:18})} Напомнить</button><button class="btn btn-danger-soft btn-sm">${ico("trash",{size:16})} Удалить</button></div>
+    <div class="demo-row"><button class="icon-btn">${ico("search")}</button><button class="icon-btn">${ico("bulb")}<span class="dot"></span></button><button class="icon-btn">${ico("grid")}</button><button class="icon-btn">${ico("settings")}</button><button class="icon-btn">${ico("calendar")}</button><button class="icon-btn">${ico("upload")}</button><button class="icon-btn">${ico("share")}</button><button class="icon-btn">${ico("copy")}</button></div>
+  </div>
+
+  <div class="sg-sec">Категории</div>
+  <div class="card"><div style="display:grid;grid-template-columns:repeat(4,1fr);gap:14px 6px;text-align:center;font-size:12px;font-weight:600">
+    ${["food.cafe","food.coffee","food.groceries","food.treats","transport.bus","transport.taxi","family.parents","subs.other","fun.games","shop.tech","health.pharmacy","comm.mobile","gov.ip_tax","bank.fee3","income.salary","travel.trips","health.doctors","subs.google","other.unsorted"].map(c => html`<div style="display:flex;flex-direction:column;align-items:center;gap:6px">${catIco(c, c.split(".")[0], { size: 48 })}<span class="dim">${CAT_NAMES[c]}</span></div>`)}
+  </div></div>
+  <div class="chips">${chip("Кофейня", { emoji: "☕", cls: "tpl", attrs: "" })}${chip(raw("Автобус <b>17</b>"), { emoji: "🚌", cls: "tpl" })}${chip("Нурлану на еду", { emoji: "🤝", cls: "tpl" })}${chip("Такси", { emoji: "🚕", cls: "tpl" })}</div>
+  <div class="chips">${chip("Расход", { on: true })}${chip("Доход")}${chip("Дал в долг")}${chip("Вернули")}${chip("Перевод")}${chip("За другого")}</div>
+  ${seg("demo", [{ value: "a", label: "Мне должны", badge: 7 }, { value: "b", label: "Я должен" }, { value: "c", label: "Все" }], "a")}
+
+  <div class="sg-sec">Поля и переключатели</div>
+  <div class="card form-grid">
+    <div class="search">${ico("search",{size:18})}<input class="input" placeholder="Поиск: кофе, Бакыт, 350…"></div>
+    <label class="field"><span class="field-label">Сколько отложил в декабре</span><input class="input input-lg" value="30 000" inputmode="decimal"></label>
+    ${toggle("a", true, { label: "Учитывать в прогнозе", sub: "Зарплата — за ноябрь · 4–6 дек" })}
+    ${toggle("b", false, { label: "3% по займу — в долг человека", sub: "иначе — мой расход «Комиссия 3%»" })}
+  </div>
+
+  <div class="sg-sec">Списки</div>
+  <div class="card list">
+    ${row({ lead: catIco("food.coffee", "food"), title: "Кофейня", sub: "Кофе и перекусы · кредитка · 09:12", side: amt(-29000) })}
+    ${row({ lead: catIco("income.salary", "income"), title: "Зарплата", sub: "Доходы · карта · 12.11", side: amt(5000000) })}
+    ${row({ lead: catIco(null, null, { emoji: "📤", color: "#E5484D" }), title: "Асанов Бакыт", sub: "Дал в долг · +3% в долг", side: amt(-500000), sideSub: "в долг" })}
+    ${row({ lead: catIco("transport.bus", "transport"), title: "Автобус", sub: raw(`Транспорт · ${badge("не отправлено", "pending")}`), side: amt(-1700), cls: "pending" })}
+    ${row({ lead: catIco("bank.fee3", "bank"), title: "Комиссия 3%", sub: "Банк · к переводу Нурлану", side: amt(-1500) })}
+  </div>
+
+  <div class="sg-sec">Люди</div>
+  <div class="card list">
+    ${row({ lead: avatar("Асанов Бакыт"), title: "Асанов Бакыт", sub: raw(`с 28.11 · вернёт 4–6 дек`), side: amt(1500000, { sign: false, color: false }), sideSub: raw(badge("надёжный", "pos")), chevron: false })}
+    ${row({ lead: avatar("Токтогулов Арман"), title: "Токтогулов Арман", sub: "вернёт скоро, со своей зп", side: amt(2060000, { sign: false, color: false }), sideSub: raw(badge("обычно возвращает", "accent")) })}
+    ${row({ lead: avatar("Алиев Самир", null, { ring: "ring-neg" }), title: "Алиев Самир", sub: raw(`<span class="neg">просрочка · 280 дн.</span>`), side: amt(200000, { sign: false, color: false }), sideSub: raw(badge("с задержками", "warn")) })}
+  </div>
+
+  <div class="sg-sec">Главная цифра</div>
+  <div class="hero">
+    <div class="hero-label">${ico("wallet",{size:16})} На руках к 31 декабря</div>
+    <div class="amt big">192 801<small>&nbsp;сом</small></div>
+    <div class="hero-sub">после обычных трат — 113 444 сом</div>
+    <div class="hero-grid"><div class="hero-cell"><div class="k">Можно тратить</div><div class="v">192 801 <small>сом</small></div></div><div class="hero-cell"><div class="k">В день</div><div class="v">6 219 <small>сом</small></div></div></div>
+  </div>
+  <div class="stats">
+    <div class="stat"><div class="k">Доход</div><div class="v">125 396 <small>сом</small></div><div class="d pos">−6% к октябрю</div></div>
+    <div class="stat"><div class="k">Расходы</div><div class="v">53 000 <small>сом</small></div><div class="d pos">−7% к октябрю</div></div>
+    <div class="stat"><div class="k">Дал в долг</div><div class="v">39 870 <small>сом</small></div></div>
+    <div class="stat"><div class="k">Вернули</div><div class="v">19 300 <small>сом</small></div></div>
+  </div>
+
+  <div class="sg-sec">Графики</div>
+  <div class="card">
+    <div class="donut-wrap">${raw(donut(donutItems))}<div class="donut-center"><div class="k">Расходы</div><div class="v">53 000</div><div class="s">Ноябрь 2026</div></div></div>
+    <div class="legend">${donutItems.slice(0, 6).map(i => html`<span><i style="background:${i.color}"></i>${groups.find(g => g[0] === i.key)[1]}</span>`)}</div>
+  </div>
+  <div class="card"><div class="card-head"><span class="card-title">Доход и расходы</span><span class="legend"><span><i style="background:var(--pos)"></i>доход</span><span><i style="background:var(--accent)"></i>расходы</span></span></div>${raw(barsIncomeExpense(months, { current: "2026-11" }))}</div>
+  <div class="card"><div class="card-head"><span class="card-title">По дням</span><span class="card-sub">пунктир — обычный день</span></div>${raw(lineDaily(daily, { avg: 255990 }))}</div>
+  <div class="card" style="display:flex;gap:16px;align-items:center"><div style="flex:1">${raw(stepLine(debtLine, { height: 70 }))}</div><div style="text-align:center">${raw(gauge(77))}<div style="font-weight:800;margin-top:-30px;font-size:20px">77</div></div></div>
+
+  <div class="sg-sec">Лимиты</div>
+  <div class="card form-grid">
+    <div><div class="card-head" style="margin:0 0 6px"><span>🍽️ Еда</span><span class="amt">39 652 <small>/ 30 000</small></span></div>${bar(100, { state: "over" })}</div>
+    <div><div class="card-head" style="margin:0 0 6px"><span>🚌 Транспорт</span><span class="amt">2 371 <small>/ 3 000</small></span></div>${bar(79, { state: "warn" })}</div>
+    <div><div class="card-head" style="margin:0 0 6px"><span>🎮 Развлечения</span><span class="amt">1 150 <small>/ 5 000</small></span></div>${bar(23)}</div>
+  </div>
+
+  <div class="sg-sec">Клавиатура суммы</div>
+  <div class="keypad">${["1","2","3"].map(k => html`<button class="key">${k}</button>`)}<button class="key fn">${ico("backspace")}</button>
+    ${["4","5","6"].map(k => html`<button class="key">${k}</button>`)}<button class="key fn">${ico("sliders",{size:20})}</button>
+    ${["7","8","9"].map(k => html`<button class="key">${k}</button>`)}<button class="key save">${ico("check")}Сохранить</button>
+    <button class="key">,</button><button class="key">0</button><button class="key fn">000</button></div>
+
+  <div class="sg-sec">Навигация</div>
+  <nav class="tabbar static">
+    <a class="tab tab-add on"><span class="tab-pill">${ico("plus")}</span>Ввод</a>
+    <a class="tab"><span class="tab-pill">${ico("list")}</span>Лента<span class="tab-dot">2</span></a>
+    <a class="tab"><span class="tab-pill">${ico("pie")}</span>Месяц</a>
+    <a class="tab"><span class="tab-pill">${ico("wallet")}</span>На руках</a>
+    <a class="tab"><span class="tab-pill">${ico("users")}</span>Люди</a>
+  </nav>
+
+  <div class="sg-sec">Тост, лист снизу, состояния</div>
+  <div class="toast static"><span class="toast-ico">${ico("checkCircle",{size:20})}</span><span class="toast-text">Записал −350 сом · Кофе</span><button class="toast-act">Отменить</button></div>
+  <div class="offline-bar">${ico("cloudOff",{size:20})} Нет сети · не отправлено 2<button class="btn btn-sm btn-soft">Повторить</button></div>
+  <div class="note info">${ico("info",{size:18})}<span>С кредитки +3% = 15 сом · с карты бесплатно</span></div>
+  <section class="sheet static"><div class="sheet-handle"><span></span></div><header class="sheet-head"><h2>Напомнить Бакыту</h2><button class="icon-btn">${ico("x")}</button></header>
+    <div class="sheet-body">${seg("tone", [{ value: "soft", label: "Мягко" }, { value: "neutral", label: "Нейтрально" }, { value: "firm", label: "Твёрдо" }], "neutral")}
+      <textarea class="textarea">Привет, Бакыт. Напоминаю про долг: 5 000 сом. Когда сможешь вернуть?</textarea>
+      <div class="btn-row"><button class="btn btn-lg">${ico("copy",{size:18})} Копировать</button><button class="btn btn-primary btn-lg">${ico("share",{size:18})} Поделиться</button></div>
+      <p class="field-hint" style="margin:0">Приложение само ничего не отправляет.</p></div></section>
+  <div class="card">${empty({ emoji: "🎉", title: "Ты никому не должен", text: "Если возьмёшь в долг — запиши здесь, напомним вернуть вовремя.", action: html`<button class="btn btn-soft">${ico("plus",{size:18})} Взял в долг</button>` })}</div>
+  ${skeletonHero()}
+  ${skeletonRows(3)}
+  <button class="btn btn-primary btn-lg btn-block" id="demo-toast">Показать тост</button>
+  <button class="btn btn-lg btn-block" id="demo-sheet">Открыть лист снизу</button>
+`);
+document.getElementById("demo-toast").onclick = () => toast("Записал −290 сом · Кофейня", { action: "Отменить", timeout: 5000 });
+document.getElementById("demo-sheet").onclick = () => openSheet({ title: "Категория", body: html`<div class="chips wrap">${Object.keys(CAT_NAMES).map(c => chip(CAT_NAMES[c] || c, { emoji: catEmoji(c) }))}</div>` });
+</script>
+</body>
+</html>

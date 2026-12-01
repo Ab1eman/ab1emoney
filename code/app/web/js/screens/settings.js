@@ -1,0 +1,184 @@
+// Настройки (contract.md §1.1): тема, курс вручную, счета (остаток «сейчас»), счёт по умолчанию, 3% по займу,
+// окно средних, порог разовой траты, сводка бота, резервные копии, выгрузка в Excel (волна 3), режим моков, очередь.
+import { html, raw, render, ico, row, toggle, chip, badge, seg, on, $, toast, openSheet, promptSheet, confirmSheet, empty } from "../ui.js";
+import { fmtRate, money, fmtNum, fmtDate, parseAmount, toInput, todayStr, thisMonth, addMonths, fmtMonth } from "../format.js";
+import { S, hasFeature, accounts, accShort, entityPatch, entityValue, loadMeta, clearOverlay } from "../store.js";
+import { apiGet, apiSend, apiDirect, isMock, fileUrl, resetMockState, invalidate, mockServerLog, queueItems } from "../api.js";
+import { topbar, accIcon } from "./common.js";
+import { tg } from "../tg.js";
+import { applyThemePref, swInfo, applyUpdate } from "../app.js";
+import { BUILD } from "../version.js";
+
+export async function mount(el, params, ctx) {
+  let backups = null, swLine = null;
+  apiGet("backups").then(b => { backups = b.items; draw(); }).catch(() => { backups = []; draw(); });
+  const set = () => ({ ...S.meta.settings, ...Object.fromEntries(Object.keys(S.meta.settings).map(k => [k, entityValue("settings", 1, k, S.meta.settings[k])])) });
+  function view() {
+    const s = set();
+    const theme = localStorage.getItem("budget_theme") || "auto";
+    const r = S.meta.rate;
+    return html`${topbar({ title: "Настройки", back: true })}<div class="screen">
+      ${!tg.active ? html`<div class="sec-title"><span>Вид</span></div>${seg("theme", [{ value: "auto", label: "Системная" }, { value: "light", label: "Светлая" }, { value: "dark", label: "Тёмная" }], theme)}` : ""}
+
+      <div class="sec-title"><span>«Месяц» открывать</span></div>
+      ${seg("month_open", [{ value: "current", label: "Текущий" }, { value: "last_full", label: "Последний полный" }], localStorage.getItem("month_open") === "last_full" ? "last_full" : "current")}
+      <p class="field-hint" style="padding:0 4px;margin-top:-4px">Выбранный вручную месяц сохраняется, пока вы не откроете вкладку заново.</p>
+
+      <div class="sec-title"><span>Курс доллара</span></div>
+      <div class="card list">${row({ lead: html`<span class="more-ico">${ico("coins", { size: 20 })}</span>`, title: `$1 = ${fmtRate(r.rate_e4)}`, sub: r.source === "manual" ? `ручной с ${fmtDate(r.date)} · перекрывает НБКР` : r.source === "nbkr" ? `НБКР на ${fmtDate(r.date)}` : "по умолчанию", act: "rate", chevron: true })}</div>
+
+      <div class="sec-title"><span>Счета</span></div>
+      <div class="card list">${accounts().map(a => row({ lead: html`<span class="acc-ico acc-${a.kind}">${accIcon(a.kind)}</span>`, title: a.name,
+        sub: a.kind === "credit_card" ? `использовано ${money(a.credit_used)} из ${money(a.credit_limit, { round: true })}` : `${money(a.balance, { cur: a.currency })} на ${fmtDate(a.balance_as_of?.slice(0, 10))}`,
+        side: s.default_account_id === a.id ? badge("по умолчанию", "accent") : "", act: "acc", attrs: `data-id="${a.id}"`, chevron: true }))}</div>
+      <p class="field-hint" style="padding:0 4px">Тап по счёту — «сейчас на счёте столько» (снимок остатка) сделать счётом по умолчанию, слова, по которым ввод узнаёт счёт.</p>
+
+      <div class="sec-title"><span>Как считать</span></div>
+      <div class="card">
+        ${toggle("loan_fee_to_debt", s.loan_fee_to_debt, { label: "3% кредитки по займу — в долг человека", sub: "займ 3 000 = 3 090, как в журнале; выкл. — мой расход «Комиссия 3%»" })}
+        ${toggle("hints_enabled", s.hints_enabled, { label: "Подсказки", sub: "экономия, напоминания, непонятные операции" })}
+        <button class="pick" data-act="avg" style="margin-top:6px"><span class="pick-main"><small>Средние траты — окно</small>${s.avg_window_months} полных месяца</span>${ico("chevR", { size: 18 })}</button>
+        <button class="pick" data-act="thr" style="margin-top:8px"><span class="pick-main"><small>Крупная разовая трата — не в средние, от</small>${money(s.avg_one_off_threshold, { round: true })}</span>${ico("chevR", { size: 18 })}</button>
+        <button class="pick" data-act="overdue" style="margin-top:8px"><span class="pick-main"><small>Долг без обещания — «просрочен» через</small>${s.overdue_days} дней</span>${ico("chevR", { size: 18 })}</button>
+      </div>
+
+      <div class="sec-title"><span>Телеграм</span></div>
+      <div class="card list">${row({ lead: html`<span class="more-ico">${ico("bot", { size: 20 })}</span>`, title: "Бот и Mini App", sub: "токен, кому отвечает, ссылка Mini App, сводка", href: "", act: "telegram", chevron: true })}</div>
+      ${hasFeature("tg_settings") ? "" : html`<div class="card">
+        ${toggle("digest_enabled", s.digest?.enabled, { label: "Присылать сводку", sub: "траты, «на руках», ближайшие события" })}
+        <div class="chips" style="margin-top:8px">${chip("каждый день в 21:00", { on: s.digest?.period === "daily", act: "digest", val: "daily" })}${chip("по воскресеньям в 21:00", { on: s.digest?.period === "weekly", act: "digest", val: "weekly" })}</div>
+      </div>`}
+
+      <div class="sec-title"><span>Excel и копии</span></div>
+      <div class="card list">
+        ${row({ lead: html`<span class="more-ico" style="background:rgba(33,115,70,.13);color:#217346">${ico("excel")}</span>`, title: "Скачать Excel", sub: "книга того же вида, что «Долговая яма» · будет в волне 3", side: badge("скоро", "accent"), act: "excel" })}
+        ${row({ lead: html`<span class="more-ico">${ico("archive")}</span>`, title: "Сделать резервную копию", sub: "база + фото, zip; автоматически раз в сутки", act: "backup" })}
+      </div>
+      ${backups === null ? "" : backups.length ? html`<div class="card list">${backups.map(b => row({ lead: html`<span class="more-ico" style="background:var(--surface-3);color:var(--text-2)">${ico("download", { size: 18 })}</span>`, title: b.name, sub: `${fmtDate(b.created_at.slice(0, 10), { year: true })} ${b.created_at.slice(11, 16)} · ${(b.size / 1024 / 1024).toFixed(1).replace(".", ",")} МБ`, act: "dl", attrs: `data-name="${b.name}"` }))}</div>` : ""}
+
+      <div class="sec-title"><span>Связь и данные</span></div>
+      <div class="card list">
+        ${row({ lead: html`<span class="more-ico">${ico("cloud")}</span>`, title: "Очередь отправки", sub: "что ещё не ушло на сервер", act: "queue", chevron: true })}
+        ${row({ lead: html`<span class="more-ico">${ico("sparkle")}</span>`, title: "Первый запуск", sub: "счета, бот, курс — мастер для новой установки", act: "setup", chevron: true })}
+        ${row({ lead: html`<span class="more-ico">${ico("refresh")}</span>`, title: "Обновить данные", sub: "перечитать справочники и кэш", act: "refresh" })}
+        ${isMock() ? row({ lead: html`<span class="more-ico" style="background:var(--warn-soft);color:var(--warn)">${ico("zap")}</span>`, title: "Режим моков включён", sub: `данные из docs/fixtures · «сервер моков» принял ${mockServerLog().length} записей`, side: html`<button class="btn btn-sm" data-act="mock-reset">Сбросить</button>` }) : ""}
+      </div>
+      <div class="sec-title"><span>О приложении</span></div>
+      <div class="card about">
+        <div class="about-head"><img src="icons/icon.svg" alt="" width="48" height="48"><div><b>Ab1emoney</b><div class="row-sub">Абли Мани · ${S.meta.app_version} · API v${S.meta.api_version}</div></div></div>
+        <div class="row-sub" style="margin-top:8px" data-build>Сборка ${BUILD} · ${swLine || "проверяю service worker…"}</div>
+        <p class="field-hint" style="margin:10px 0 0">Иконки — собственный тонкий набор в духе Lucide/UIcons thin (без внешних загрузок). Тёмная тема — по палитре Obsidian Things (colineckert/obsidian-things). Шрифт — системный.</p>
+      </div>
+      <p class="muted" style="text-align:center;font-size:12.5px">Ab1emoney ${S.meta.app_version} · API v${S.meta.api_version} · ${tg.active ? "Telegram Mini App" : "веб"} · ${isMock() ? "моки" : "ядро"}</p>
+    </div>`;
+  }
+  function draw() { render(el, view()); }
+  const patchSettings = async patch => {
+    await entityPatch("settings", 1, patch, { path: "settings", label: "настройки" });
+    Object.assign(S.meta.settings, patch);
+    tg.haptic("select");
+  };
+  on(el, "click", "[data-seg=month_open] .seg-btn", b => { localStorage.setItem("month_open", b.dataset.val); tg.haptic("select"); draw(); });
+  on(el, "click", "[data-seg=theme] .seg-btn", b => { localStorage.setItem("budget_theme", b.dataset.val); applyThemePref(); draw(); });
+  on(el, "change", "input[type=checkbox]", async i => {
+    if (i.name === "digest_enabled") await patchSettings({ digest: { ...set().digest, enabled: i.checked } });
+    else await patchSettings({ [i.name]: i.checked });
+    toast("Сохранил", { timeout: 1500 });
+  });
+  on(el, "click", "[data-act]", async b => {
+    const a = b.dataset.act;
+    const s = set();
+    if (a === "digest") { await patchSettings({ digest: { ...s.digest, enabled: true, period: b.dataset.val } }); draw(); }
+    if (a === "avg") { const v = await promptSheet({ title: "Окно средних трат", label: "Сколько последних полных месяцев брать (1–12)", value: String(s.avg_window_months), inputmode: "numeric" }); const n = Number(v); if (n >= 1 && n <= 12) { await patchSettings({ avg_window_months: n }); draw(); } }
+    if (a === "thr") { const v = await promptSheet({ title: "Крупная трата", label: "От скольки сом трата не входит в средние", value: toInput(s.avg_one_off_threshold) }); const n = parseAmount(v); if (n) { await patchSettings({ avg_one_off_threshold: n }); draw(); } }
+    if (a === "overdue") { const v = await promptSheet({ title: "Просрочка", label: "Через сколько дней без обещания долг считать просроченным (7–365)", value: String(s.overdue_days), inputmode: "numeric" }); const n = Number(v); if (n >= 7 && n <= 365) { await patchSettings({ overdue_days: n }); draw(); } }
+    if (a === "rate") ctx.go("#/onhand");
+    if (a === "telegram") ctx.go("#/telegram");
+    if (a === "setup") { localStorage.removeItem("setup_skipped"); ctx.go("#/setup"); }
+    if (a === "acc") accSheet(S.acc.get(Number(b.dataset.id)));
+    if (a === "excel") excelSheet();
+    if (a === "backup") { const r = await apiSend("POST", "backups", null, { label: "резервная копия" }); toast("Делаю копию…"); r.done.then(x => { if (x.data?.name) { backups = [x.data, ...(backups || []).filter(b2 => b2.name !== x.data.name)]; draw(); toast("Копия готова"); } }).catch(e => toast(e.message, { kind: "err" })); }
+    if (a === "dl") { if (isMock()) toast("На моках файлов копий нет", { kind: "err" }); else location.href = fileUrl(`backups/${b.dataset.name}`); }
+    if (a === "update") { applyUpdate(); return; }
+    if (a === "queue") document.dispatchEvent(new CustomEvent("budget:queue"));
+    if (a === "refresh") { invalidate(); await loadMeta({ fresh: true }); toast("Обновил"); draw(); }
+    if (a === "mock-reset") {
+      if (!(await confirmSheet({ title: "Сбросить моки?", text: "Удалятся записи, сделанные на моках, очередь и кэш. Реальные данные не трогаются.", ok: "Сбросить", danger: true }))) return;
+      await resetMockState(); clearOverlay(); toast("Сбросил"); draw();
+    }
+  });
+
+  function accSheet(a) {
+    const s = openSheet({
+      title: a.name,
+      body: html`<label class="field"><span class="field-label">${a.kind === "credit_card" ? "Сколько использовано сейчас, сом" : `Сколько на счёте сейчас, ${a.currency === "USD" ? "$" : "сом"}`}</span>
+          <input class="input input-lg" name="bal" inputmode="decimal" value="${toInput(a.kind === "credit_card" ? a.credit_used : a.balance)}"></label>
+        <p class="field-hint">Снимок остатка: дальше остаток считается от него + новые операции. Полезно, если что-то не записал.</p>
+        <button class="btn btn-primary btn-lg btn-block" data-ok>Сохранить остаток</button>
+        ${set().default_account_id !== a.id ? html`<button class="btn btn-block" data-def>Сделать счётом по умолчанию</button>` : ""}
+        ${a.kind !== "credit_card" ? toggle("inf", a.in_forecast, { label: "Учитывать в «На руках»" }) : ""}
+        ${Array.isArray(a.text_aliases) ? html`<label class="field"><span class="field-label">Как называю в тексте</span>
+          <input class="input" name="words" autocomplete="off" autocapitalize="off" placeholder="например: кредитка, кк" value="${a.text_aliases.join(", ")}"></label>
+        <p class="field-hint">По этим словам быстрый ввод и бот понимают счёт: «такси 300 кк». По одному слову через запятую; слово — только у одного счёта.</p>
+        <p class="field-err" data-werr hidden></p>
+        <button class="btn btn-soft btn-block" data-words>Сохранить слова</button>` : ""}`,
+    });
+    s.body.querySelector("[data-words]")?.addEventListener("click", async () => {
+      const words = s.body.querySelector("[name=words]").value.split(/[,;\n]+/).map(w => w.trim()).filter(Boolean);
+      const err = s.body.querySelector("[data-werr]");
+      err.hidden = true;
+      if (words.join("|") === a.text_aliases.join("|")) { toast("Без изменений", { timeout: 1500 }); return; }
+      if (isMock()) { a.text_aliases = words; toast("Записал (моки)"); return; }
+      try {
+        const r = await apiDirect("PATCH", `accounts/${a.id}`, { version: a.version, text_aliases: words });
+        Object.assign(a, r || {}, { text_aliases: r?.text_aliases || words });
+        await loadMeta({ fresh: true });
+        toast("Слова сохранены"); tg.haptic?.("success");
+      } catch (e) {
+        err.textContent = e.details?.fields?.text_aliases || e.message; err.hidden = false;
+      }
+    });
+    s.body.querySelector("[data-ok]").onclick = async () => {
+      const v = parseAmount(s.body.querySelector("[name=bal]").value);
+      if (v === null) return;
+      const balance = a.kind === "credit_card" ? -Math.abs(v) : v;
+      await apiSend("POST", `accounts/${a.id}/snapshots`, { balance }, { label: `остаток ${a.name}` });
+      a.balance = balance; if (a.kind === "credit_card") { a.credit_used = Math.abs(v); a.credit_available = a.credit_limit - Math.abs(v); }
+      invalidate("forecast"); toast("Остаток записан"); s.close(); draw();
+    };
+    s.body.querySelector("[data-def]")?.addEventListener("click", async () => { await patchSettings({ default_account_id: a.id }); s.close(); draw(); });
+    s.body.querySelector("[name=inf]")?.addEventListener("change", async e => {
+      await apiSend("PATCH", `accounts/${a.id}`, { version: a.version, in_forecast: e.target.checked }, { label: "счёт в прогнозе" });
+      a.in_forecast = e.target.checked; invalidate("forecast");
+    });
+  }
+  function excelSheet() {
+    const to = thisMonth(), from = addMonths(to, -5);
+    const s = openSheet({
+      title: "Выгрузка в Excel",
+      body: html`<div class="form-2"><label class="field"><span class="field-label">С месяца</span><input class="input" type="month" name="from" value="${from}"></label>
+        <label class="field"><span class="field-label">По месяц</span><input class="input" type="month" name="to" value="${to}"></label></div>
+        <div class="note info">${ico("info", { size: 18 })}<span>Книга того же вида, что сейчас: Сводка · На руках · Итоги по категориям · Операции · Доходы · Долги и возвраты · Справочник. Делается в волне 3 — кнопка уже здесь.</span></div>
+        <button class="btn btn-primary btn-lg btn-block" data-ok>${ico("download", { size: 18 })} Скачать .xlsx</button>`,
+    });
+    s.body.querySelector("[data-ok]").onclick = async () => {
+      const f = s.body.querySelector("[name=from]").value, t = s.body.querySelector("[name=to]").value;
+      if (isMock()) { toast("Выгрузка появится в волне 3 (на моках файла нет)", { timeout: 3500 }); return; }
+      try {
+        const r = await fetch(fileUrl(`export/xlsx?from=${f}&to=${t}`), { headers: tg.initData() ? { "X-Telegram-Init-Data": tg.initData() } : {} });
+        if (r.status === 501) { toast("Выгрузка будет в волне 3", { timeout: 3000 }); return; }
+        if (!r.ok) throw new Error(`Ошибка ${r.status}`);
+        const blob = await r.blob();
+        const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `budget-${todayStr()}.xlsx`; a.click();
+        toast("Скачал"); s.close();
+      } catch (e) { toast(e.message || "Не удалось", { kind: "err" }); }
+    };
+  }
+  draw();
+  // версия сборки и service worker: видно, если телефон открыл старую версию
+  swInfo?.().then(i => {
+    const sw = !i.active ? "без service worker" : i.active === BUILD ? "service worker той же версии" : `service worker: ${i.active}`;
+    swLine = html`${sw}${i.waiting ? html` · <button class="link-btn" data-act="update">есть новая — обновить</button>` : ""}`;
+    draw();
+  }).catch(() => {});
+}

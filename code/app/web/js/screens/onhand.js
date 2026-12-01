@@ -1,0 +1,294 @@
+// «На руках» (contract.md §1.1, §6.4): прогноз конца месяца по ответу владельца №4 — (а) и (б), «отложил»,
+// «можно тратить», «в день». Блоки раскрываются: остатки, ожидаемые доходы, возвраты, обязательные, кредитка,
+// покупки — у каждой строки галочка «учитывать» (пересчёт сразу, на клиенте, по тем же формулам).
+// Курс $ с пометкой НБКР/ручной и кнопкой «задать вручную».
+import { html, raw, render, ico, amt, badge, openSheet, toast, on, $, empty, skeletonHero, skeletonRows, promptSheet, row } from "../ui.js";
+import { fmtRate, money, fmtNum, fmtMonth, fmtWindow, fmtDate, parseAmount, toInput, todayStr, days, thisMonth, MONTHS_GEN } from "../format.js";
+import { savingsAccount } from "../store.js";
+import { S, entityPatch, entityValue, applyEntity, onChange } from "../store.js";
+import { obligationSheet, incomeSheet, purchaseSheet, unreceiveIncome } from "./planforms.js";
+import { apiGet, apiSend, invalidate, isMock } from "../api.js";
+import { topbar } from "./common.js";
+import { tg } from "../tg.js";
+
+const BLOCKS = [
+  { k: "balances", title: "Остатки", sign: 1, sub: "без кредитки; счета в $ — в сомах по курсу", ico: "wallet" },
+  { k: "incomes", title: "Ждём доходы", sign: 1, sub: "зарплаты и выплаты месяца", ico: "arrowDown" },
+  { k: "returns", title: "Вернут долги", sign: 1, sub: "по обещаниям", ico: "handCoins" },
+  { k: "obligations", title: "Обязательные", sign: -1, sub: "ещё не оплаченные", ico: "calendar" },
+  { k: "credit_payoff", title: "Кредитка", sign: -1, sub: "гасится сразу целиком", ico: "card" },
+  { k: "purchases", title: "Покупки", sign: -1, sub: "этого месяца", ico: "shop" },
+];
+
+export async function mount(el, params, ctx) {
+  const month = params.month || thisMonth();
+  const st = { open: new Set(["incomes", "returns"]), variant: localStorage.getItem("onhand_variant") || "a", local: {} };
+  let fc = null, err = null, vers = {};
+
+  let seq = 0;
+  async function load({ silent = false } = {}) {
+    const my = ++seq;
+    if (!silent) { fc = null; err = null; draw(); }
+    try {
+      const [f, inc, pr, pu, rt, ob] = await Promise.all([
+        apiGet("forecast", { month }), apiGet("incomes", { month }).catch(() => ({ items: [] })),
+        apiGet("promises", { status: "open" }).catch(() => ({ items: [] })), apiGet("purchases").catch(() => ({ items: [] })),
+        apiGet("rates", { date: todayStr() }).catch(() => null), apiGet("obligations").catch(() => ({ items: [] })),
+      ]);
+      if (my !== seq) return; // пришёл ответ на старый запрос — более свежий уже в пути
+      fc = f; vers = { rates: rt };
+      ob.items.forEach(x => (vers["obligation:" + x.id] = x));
+      inc.items.forEach(x => (vers["expected_income:" + x.id] = x));
+      pr.items.forEach(x => (vers["promise:" + x.id] = x));
+      pu.items.forEach(x => (vers["purchase:" + x.id] = x));
+      S.meta.accounts.forEach(a => (vers["account:" + a.id] = a));
+    } catch (e) { if (my !== seq) return; if (silent && fc) return; err = e; }
+    draw();
+  }
+
+  const field = { expected_income: "include_in_forecast", promise: "include_in_forecast", purchase: "include_in_forecast", obligation: "include_in_forecast", account: "in_forecast" };
+  const gone = it => entityValue(it.ref.entity, it.ref.id, "_deleted", false);
+  const included = it => {
+    if (gone(it)) return false;
+    const lk = `${it.ref.entity}:${it.ref.id}`;
+    if (lk in st.local) return st.local[lk];
+    const f = field[it.ref.entity];
+    return f ? entityValue(it.ref.entity, it.ref.id, f, it.included) : it.included;
+  };
+  const amountOf = it => {
+    if (it.ref.entity === "purchase") {
+      const a = entityValue("purchase", it.ref.id, "amount", it.amount);
+      return a == null ? 0 : a;
+    }
+    return it.amount_kgs || 0;
+  };
+  function calc() {
+    const tot = {};
+    BLOCKS.forEach(b => { tot[b.k] = (fc[b.k]?.items || []).filter(included).reduce((s, it) => s + amountOf(it), 0); });
+    const a = tot.balances + tot.incomes + tot.returns - tot.obligations - tot.credit_payoff - tot.purchases;
+    const sv = entityValue("month_plan", month, "saved_amount", undefined);
+    const saved = sv === undefined ? fc.saved : sv === null ? savedDefault() : sv;
+    const remaining = fc.avg_spend.remaining;
+    const b = a - remaining;
+    const dl = Math.max(1, fc.days_left);
+    return { tot, a, b, saved, spendable: a - saved, spd: Math.floor((a - saved) / dl), after: b - saved, apd: Math.floor((b - saved) / dl) };
+  }
+
+  function view() {
+    const head = topbar({ title: "На руках", sub: fmtMonth(month) });
+    if (err) return html`${head}<div class="screen">${empty({ emoji: "📡", title: "Прогноз не загрузился", text: err.message, action: html`<button class="btn btn-primary" data-act="reload">Повторить</button>` })}</div>`;
+    if (!fc) return html`${head}<div class="screen">${skeletonHero()}${skeletonRows(4)}</div>`;
+    const c = calc();
+    const endDay = new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0).getDate();
+    const big = st.variant === "a" ? c.a : c.b;
+    const rate = fc.rate;
+    const rateTxt = `$1 = ${fmtRate(rate.rate_e4)}`;
+    return html`${head}<div class="screen">
+      <div class="two-col"><div>
+      <div class="hero">
+        <div class="hero-top"><div class="hero-label">${ico("wallet", { size: 16 })} На руках к ${endDay} ${MONTHS_GEN[Number(month.slice(5)) - 1]}</div>
+          <button class="hero-pill" data-act="rate">${rateTxt} · ${rate.source === "manual" ? "ручной" : rate.source === "nbkr" ? "НБКР" : "авто"}</button></div>
+        <div class="amt big" data-big data-tween data-val="${Math.round(big / 100) * 100}">${fmtNum(Math.round(big / 100) * 100, { decimals: 0 })}<small>&nbsp;сом</small></div>
+        <div class="hero-sub">${st.variant === "a" ? "все деньги месяца минус обязательные и кредитка" : `и это после обычных трат ≈ ${money(fc.avg_spend.per_day, { round: true })} в день`}</div>
+        <div class="hero-variants">
+          <button class="hero-cell ${st.variant === "a" ? "sel" : ""}" data-act="variant" data-v="a"><div class="k">(а) все деньги</div><div class="v" data-tween data-val="${c.a}">${fmtNum(c.a, { decimals: 0 })} <small>сом</small></div></button>
+          <button class="hero-cell ${st.variant === "b" ? "sel" : ""}" data-act="variant" data-v="b"><div class="k">(б) после трат</div><div class="v" data-tween data-val="${c.b}">${fmtNum(c.b, { decimals: 0 })} <small>сом</small></div></button>
+        </div>
+        <div class="hero-grid">
+          <div class="hero-cell"><div class="k">Можно тратить</div><div class="v" data-tween data-val="${c.spendable}">${fmtNum(c.spendable, { decimals: 0 })} <small>сом</small></div></div>
+          <div class="hero-cell"><div class="k">В день · ${days(fc.days_left)}</div><div class="v" data-tween data-val="${c.spd}">${fmtNum(c.spd, { decimals: 0 })} <small>сом</small></div></div>
+        </div>
+      </div>
+      <button class="card saved-box" data-act="saved" style="text-align:left">
+        <span class="acc-ico acc-crypto">${ico("piggy", { size: 20 })}</span>
+        <span class="pick-main"><small>Отложил в ${MONTHS_GEN[Number(month.slice(5)) - 1].replace(/я$/, "е").replace(/а$/, "е")}${savedIsDefault() ? ` · остаток «${savingsAccount()?.name || "копилки"}»` : " · вручную"}</small>${money(c.saved, { round: true })}</span>
+        <span class="link-btn">изменить</span>
+      </button>
+      <div class="stats">
+        <div class="stat"><div class="k">После обычных трат</div><div class="v ${c.after < 0 ? "neg" : ""}" data-tween data-val="${c.after}">${fmtNum(c.after, { decimals: 0 })} <small>сом</small></div><div class="d dim">${fmtNum(c.apd, { decimals: 0 })} сом в день</div></div>
+        <div class="stat"><div class="k">Обычные траты</div><div class="v">${fmtNum(fc.avg_spend.per_day, { decimals: 0 })} <small>/день</small></div><div class="d dim">≈ ${money(fc.avg_spend.per_month, { round: true })} в месяц</div></div>
+      </div>
+      ${(fc.warnings || []).map(w => html`<div class="note warn">${ico("alert", { size: 18 })}<span>${w.text}${w.ref?.entity === "purchase" ? html` <button class="link-btn" data-act="purchase-amount" data-id="${w.ref.id}">вписать сумму</button>` : ""}</span></div>`)}
+      </div><div>
+      ${BLOCKS.map(b => block(b, c))}
+      <div class="card fc-block ${st.open.has("avg") ? "open" : ""}">
+        <div class="fc-head" data-act="toggle" data-k="avg"><span class="sign-ico n">≈</span><span class="t">Обычные траты<small>${fc.avg_spend.excluded_note}</small></span>${amt(-fc.avg_spend.remaining, { round: true })}<span class="chev">${ico("chevD", { size: 18 })}</span></div>
+        <div class="fc-body"><div style="padding:12px 16px" class="formula">Среднее за ${fc.avg_spend.months.map(m => fmtMonth(m).split(" ")[0].toLowerCase()).join(", ")}: <b>${money(fc.avg_spend.per_month, { round: true })}</b> в месяц,
+          <b>${money(fc.avg_spend.per_day)}</b> в день × ${days(fc.days_left)} = <b>${money(fc.avg_spend.remaining, { round: true })}</b>. Это разница между (а) и (б).</div></div>
+      </div>
+      <div class="card formula">
+        <b>(а)</b> = ${fmtNum(c.tot.balances, { decimals: 0 })} + ${fmtNum(c.tot.incomes, { decimals: 0 })} + ${fmtNum(c.tot.returns, { decimals: 0 })} − ${fmtNum(c.tot.obligations, { decimals: 0 })} − ${fmtNum(c.tot.credit_payoff, { decimals: 0 })} − ${fmtNum(c.tot.purchases, { decimals: 0 })} = <b>${fmtNum(c.a)}</b><br>
+        <b>(б)</b> = (а) − ${fmtNum(fc.avg_spend.remaining, { decimals: 0 })} = <b>${fmtNum(c.b)}</b><br>
+        Можно тратить = (а) − отложил ${fmtNum(c.saved, { decimals: 0 })} = <b>${fmtNum(c.spendable)}</b>; в день — ÷ ${fc.days_left}.<br>
+        <span class="muted">Посчитано на ${fmtDate(fc.as_of.slice(0, 10), { year: true })} ${fc.as_of.slice(11, 16)}. Не записанные траты прогноз не видит — при сомнении поставь фактический остаток счёта в Настройках.</span>
+      </div>
+      </div></div>
+    </div>`;
+  }
+  function block(b, c) {
+    const items = (fc[b.k]?.items || []).filter(it => !gone(it));
+    const addable = { incomes: "доход", obligations: "платёж", purchases: "покупку" }[b.k];
+    if (!items.length && !addable) return "";
+    const open = st.open.has(b.k);
+    return html`<div class="card flush fc-block ${open ? "open" : ""}">
+      <div class="fc-head" data-act="toggle" data-k="${b.k}" role="button"><span class="sign-ico ${b.sign > 0 ? "p" : "m"}">${b.sign > 0 ? "+" : "−"}</span>
+        <span class="t">${b.title}<small>${items.length} · ${b.sub}</small></span>${amt(b.sign * c.tot[b.k], { round: true })}${addable ? html`<button class="icon-btn fc-add" data-act="add" data-k="${b.k}" aria-label="Добавить ${addable}">${ico("plus", { size: 20 })}</button>` : ""}<span class="chev">${ico("chevD", { size: 18 })}</span></div>
+      <div class="fc-body">${!items.length ? html`<div class="row no-lead"><div class="row-main"><div class="row-sub">Пока пусто — «+» добавит ${addable}</div></div></div>` : ""}${items.map(it => {
+        const on = included(it);
+        const unknown = it.ref.entity === "purchase" && amountOf(it) === 0;
+        // «Асанов Бакыт — вернёт около 5-го, вместе с зарплатой» → имя в заголовок, слова — в подпись
+        const [title, ...restT] = it.ref.entity === "promise" ? it.title.split(" — ") : [it.title];
+        const sub = [restT.join(" — ") || null, it.date ? (it.status === "expected" || it.status === "open" ? fmtWindowFor(it) : fmtDate(it.date)) : null,
+          it.currency === "USD" ? `$${fmtNum(it.amount)}` : null, unknown ? "сумма неизвестна" : null].filter(Boolean).join(" · ");
+        const editable = ["expected_income", "obligation", "purchase"].includes(it.ref.entity) || it.ref.entity === "promise";
+        // доход уже пришёл: он в остатках счетов, а не в «ждём» — не пустая галочка (выглядело как «снялась»), а «✓ пришло» и «вернуть»
+        if (it.ref.entity === "expected_income" && it.status === "received") {
+          return html`<div class="row fc-item got" data-act="edit" data-key="${it.ref.entity}:${it.ref.id}" role="button">
+            <div class="row-lead"><span class="check-got" aria-label="Пришло">${ico("check", { size: 16, stroke: 3 })}</span></div>
+            <div class="row-main"><div class="row-title">${title}</div><div class="row-sub">пришло · учтено в остатках${sub ? ` · ${sub}` : ""}</div>
+              <button class="link-btn got-undo" data-act="unreceive" data-id="${it.ref.id}">вернуть в ожидаемые</button></div>
+            <div class="row-side">${amt(b.sign * amountOf(it), { color: b.sign > 0 })}</div></div>`;
+        }
+        return html`<div class="row fc-item ${on ? "" : "off"}" ${editable ? raw(`data-act="edit" data-key="${it.ref.entity}:${it.ref.id}" role="button"`) : ""}>
+          <div class="row-lead"><button type="button" class="check-btn" data-act="inc" data-key="${it.ref.entity}:${it.ref.id}" aria-pressed="${on ? "true" : "false"}" aria-label="Учитывать в прогнозе"><span class="check ${on ? "on" : ""}">${ico("check", { size: 16, stroke: 3 })}</span></button></div>
+          <div class="row-main"><div class="row-title">${title}</div>${sub ? html`<div class="row-sub">${sub}</div>` : ""}</div>
+          <div class="row-side">${unknown ? html`<button class="btn btn-sm btn-soft" data-act="purchase-amount" data-id="${it.ref.id}">сумма</button>` : amt(b.sign * amountOf(it), { color: b.sign > 0 })}</div></div>`;
+      })}</div></div>`;
+  }
+  function fmtWindowFor(it) {
+    const cal = { expected_income: "income", promise: "promise" }[it.ref.entity];
+    const src = vers[`${it.ref.entity}:${it.ref.id}`];
+    if (src?.window_from) return fmtWindow(src.window_from, src.window_to);
+    if (src?.due_from) return fmtWindow(src.due_from, src.due_to);
+    return fmtDate(it.date);
+  }
+  function draw() { render(el, view()); }
+  // после правки из листа — пересчитать прогноз с сервера (с ядром) и сразу показать оверлей
+  // тихо сверить прогноз с сервером: одна перезагрузка на серию изменений, экран меняется точечно (render → morph)
+  let syncT = 0;
+  function syncSoon(ms = 500) { clearTimeout(syncT); syncT = setTimeout(() => load({ silent: true }), ms); }
+  function reloadSoon() { draw(); invalidate("forecast", "incomes", "purchases", "obligations"); syncSoon(700); }
+  /** «Отложил» по умолчанию = остаток счёта-копилки (копилка, иначе крипто — по виду счёта из базы). */
+  function savedDefault() {
+    if (fc.saved_source === "savings_balance") return fc.saved;
+    const sa = savingsAccount();
+    const by = sa && (fc.balances?.items || []).find(it => it.ref.entity === "account" && it.ref.id === sa.id);
+    return by ? by.amount_kgs : 0;
+  }
+  function savedIsDefault() {
+    const sv = entityValue("month_plan", month, "saved_amount", undefined);
+    return sv === null || (sv === undefined && fc.saved_source === "savings_balance");
+  }
+  function savedSheet() {
+    const c = calc();
+    const s = openSheet({
+      title: "Сколько отложил",
+      body: html`<label class="field"><span class="field-label">Из денег ${fmtMonth(month).toLowerCase()} — не трогаю</span>
+          <input class="input input-lg" name="v" inputmode="decimal" value="${c.saved ? toInput(c.saved) : ""}"></label>
+        <p class="field-hint">«Можно тратить» = (а) − отложил. По умолчанию отложенное = остаток «${savingsAccount()?.name || "копилки"}» (${money(savedDefault(), { round: true })}).</p>
+        <button class="btn btn-primary btn-lg btn-block" data-ok>Сохранить</button>
+        ${savedIsDefault() ? "" : html`<button class="btn btn-block" data-reset>${ico("refresh", { size: 18 })} Сбросить к остатку «${savingsAccount()?.name || "копилки"}»</button>`}`,
+    });
+    const put = async (val, msg) => {
+      await entityPatch("month_plan", month, { saved_amount: val }, { method: "PUT", path: `months/${month}/plan`, body: { saved_amount: val }, label: "отложил" });
+      tg.haptic("success"); toast(msg); s.close(); draw();
+    };
+    s.body.querySelector("[data-ok]").onclick = () => { const v = parseAmount(s.body.querySelector("[name=v]").value) || 0; put(v, `Отложил ${money(v, { round: true })}`); };
+    s.body.querySelector("[data-reset]")?.addEventListener("click", () => put(null, `Отложенное = остаток «${savingsAccount()?.name || "копилки"}»`));
+  }
+
+  on(el, "click", "[data-act]", async (b, e) => {
+    const a = b.dataset.act;
+    if (a === "reload") load();
+    if (a === "toggle") { const k = b.dataset.k; st.open.has(k) ? st.open.delete(k) : st.open.add(k); tg.haptic("select"); draw(); }
+    if (a === "variant") { st.variant = b.dataset.v; localStorage.setItem("onhand_variant", st.variant); tg.haptic("select"); draw(); }
+    if (a === "add") {
+      const k = b.dataset.k, done = { onDone: reloadSoon, month };
+      if (k === "incomes") incomeSheet(null, done);
+      if (k === "obligations") obligationSheet(null, done);
+      if (k === "purchases") purchaseSheet(null, done);
+      return;
+    }
+    if (a === "unreceive") {
+      const src = vers["expected_income:" + b.dataset.id];
+      if (src) await unreceiveIncome(applyEntity("expected_income", src), { onDone: reloadSoon });
+      return;
+    }
+    if (a === "edit") {
+      const [ent, idS] = b.dataset.key.split(":"); const src = vers[b.dataset.key]; const done = { onDone: reloadSoon, month };
+      if (ent === "expected_income" && src) return incomeSheet(applyEntity("expected_income", src), done);
+      if (ent === "obligation" && src) return obligationSheet(applyEntity("obligation", src), done);
+      if (ent === "purchase" && src) return purchaseSheet(applyEntity("purchase", src), done);
+      if (ent === "promise" && src) return ctx.go(`#/person/${src.person_id}`);
+      return;
+    }
+    if (a === "inc") {
+      if (e.target.closest("[data-act=purchase-amount]")) return;
+      const [ent, idS] = b.dataset.key.split(":"); const id = Number(idS);
+      const item = BLOCKS.flatMap(x => fc[x.k]?.items || []).find(it => it.ref.entity === ent && it.ref.id === id);
+      const now = !included(item);
+      tg.haptic("select");
+      const f = field[ent];
+      const src = vers[b.dataset.key];
+      if (f && src && !(ent === "account" && fc.credit_payoff.items.some(x => x.ref.id === id && x.ref.entity === "account"))) {
+        const path = { expected_income: `incomes/${id}`, promise: `promises/${id}`, purchase: `purchases/${id}`, obligation: `obligations/${id}`, account: `accounts/${id}` }[ent];
+        await entityPatch(ent, id, { [f]: now }, { path, body: { version: src.version, [f]: now }, label: now ? "учитывать в прогнозе" : "не учитывать в прогнозе" });
+      } else {
+        st.local[b.dataset.key] = now; // обязательные и кредитка — только в этом расчёте
+        if (!now) toast(ent === "obligation" ? "Не учитываю в этом расчёте. Оплачено — отметь в Плане." : "Не учитываю в этом расчёте", { timeout: 3000 });
+      }
+      draw();
+    }
+    if (a === "saved") savedSheet();
+    if (a === "purchase-amount") {
+      const id = Number(b.dataset.id);
+      const src = vers["purchase:" + id];
+      const v = await promptSheet({ title: src?.title || "Покупка", label: "Сколько примерно стоит, сом", value: "", hint: "Попадёт в прогноз как расход этого месяца." });
+      const amtV = parseAmount(v);
+      if (!amtV) return;
+      await entityPatch("purchase", id, { amount: amtV }, { path: `purchases/${id}`, body: { version: src?.version || 1, amount: amtV }, label: "сумма покупки" });
+      fc.warnings = (fc.warnings || []).filter(w => !(w.ref?.entity === "purchase" && w.ref.id === id));
+      toast("Сумма записана"); draw();
+    }
+    if (a === "rate") rateSheet();
+  });
+
+  function rateSheet() {
+    const r = vers.rates;
+    const s = openSheet({
+      title: "Курс доллара",
+      body: html`<div class="card list flush">
+          ${row({ title: "Действует сейчас", side: html`<b>${fmtRate(fc.rate.rate_e4)}</b>`, sub: fc.rate.source === "manual" ? `ручной с ${fmtDate(fc.rate.date)}` : fc.rate.source === "nbkr" ? `НБКР на ${fmtDate(fc.rate.date)}` : "по умолчанию", cls: "no-lead" })}
+          ${row({ title: "Нацбанк (НБКР)", side: r?.nbkr ? html`<b>${fmtRate(r.nbkr.rate_e4)}</b>` : html`<span class="muted">нет данных</span>`, sub: r?.nbkr ? `на ${fmtDate(r.nbkr.date)}` : "обновится автоматически", cls: "no-lead" })}
+        </div>
+        <label class="field"><span class="field-label">Задать вручную (перекрывает НБКР с сегодняшнего дня)</span><input class="input input-lg" name="rate" inputmode="decimal" placeholder="87,3" value="${fc.rate.source === "manual" ? fmtRate(fc.rate.rate_e4) : ""}"></label>
+        <button class="btn btn-primary btn-lg btn-block" data-r="set">Сохранить курс</button>
+        <div class="btn-row"><button class="btn" data-r="refresh">${ico("refresh", { size: 18 })} Обновить НБКР</button>${fc.rate.source === "manual" ? html`<button class="btn btn-danger-soft" data-r="off">Вернуть НБКР</button>` : ""}</div>`,
+    });
+    on(s.body, "click", "[data-r]", async b => {
+      const k = b.dataset.r;
+      if (k === "set") {
+        const v = parseAmount(s.body.querySelector("[name=rate]").value);
+        if (!v || v < 1000 || v > 100000) { toast("Курс выглядит странно", { kind: "err" }); return; }
+        const e4 = v * 100;
+        await apiSend("PUT", "rates/manual", { date: todayStr(), currency: "USD", rate_e4: e4 }, { label: "ручной курс" });
+        fc.rate = { date: todayStr(), currency: "USD", rate_e4: e4, source: "manual" };
+        rescaleUsd(e4);
+        toast(`Курс ${fmtRate(e4)} — ручной`); s.close(); draw();
+      }
+      if (k === "off") { await apiSend("DELETE", `rates/manual?date=${fc.rate.date}`, null, { label: "вернуть НБКР" }); toast("Ручной курс выключен — пересчитаю"); s.close(); invalidate("forecast", "rates", "meta"); load(); }
+      if (k === "refresh") { await apiSend("POST", "rates/refresh", null, { label: "обновить курс" }); toast("Запросил курс НБКР"); s.close(); invalidate("forecast", "rates"); setTimeout(load, 600); }
+    });
+  }
+  /** Пересчитать строки в $ по новому курсу (до ответа сервера). */
+  function rescaleUsd(e4) {
+    BLOCKS.forEach(b => (fc[b.k]?.items || []).forEach(it => { if (it.currency === "USD" && it.amount != null) it.amount_kgs = Math.round(it.amount * e4 / 10000); }));
+    if (S.meta) S.meta.rate = { ...S.meta.rate, rate_e4: e4, source: "manual" };
+  }
+
+  // изменение в очереди/оверлее (отправлено, ответ сервера, откат) — сразу рисуем оверлей и тихо подтягиваем свежий прогноз,
+  // чтобы к моменту, когда оверлей уберут, в fc уже было то же значение (раньше через ~4 с галочка «отскакивала»)
+  const offCh = onChange(() => { if (!fc) return; draw(); syncSoon(); });
+  load();
+  return () => { offCh(); clearTimeout(syncT); seq++; };
+}

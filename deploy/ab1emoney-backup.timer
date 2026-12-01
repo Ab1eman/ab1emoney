@@ -1,0 +1,10 @@
+[Unit]
+Description=Ab1emoney: daily SQLite backup (20:40 UTC = 02:40 Bishkek)
+
+[Timer]
+OnCalendar=*-*-* 20:40:00 UTC
+Persistent=true
+RandomizedDelaySec=5m
+
+[Install]
+WantedBy=timers.target

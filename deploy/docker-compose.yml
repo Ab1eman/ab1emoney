@@ -1,0 +1,27 @@
+# Ab1emoney — запуск на своём сервере: docker compose up -d --build (из папки deploy/ или с -f deploy/docker-compose.yml).
+# Данные (база, фото, копии) — в ./data рядом с этим файлом. Настройки — .env (пример: ab1emoney.env.example).
+# Наружу порт открыт только на 127.0.0.1: впереди должен стоять ваш HTTPS-прокси (Caddy, nginx, Cloudflare Tunnel…).
+name: ab1emoney
+
+services:
+  ab1emoney:
+    build: ../code/app
+    image: ab1emoney:latest
+    container_name: ab1emoney
+    restart: unless-stopped
+    env_file: [.env]
+    volumes:
+      - ./data:/data
+    ports:
+      - "127.0.0.1:8077:8077"
+    mem_limit: 384m
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
+    # Если прокси работает в другой Docker-сети (например, cloudflared), уберите ports и подключите сеть:
+    # networks: [proxy]
+
+# networks:
+#   proxy:
+#     name: my-proxy-network
+#     external: true
