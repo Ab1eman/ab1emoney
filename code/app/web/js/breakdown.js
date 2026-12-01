@@ -5,6 +5,7 @@
 import { apiGet, isMock } from "./api.js";
 import { S, applyOps, hasFeature } from "./store.js";
 import { addMonths, thisMonth, todayStr } from "./format.js";
+import { catGroupCode } from "./cats.js";
 
 /** Все операции месяца (страницами по 500; раньше лента брала только первые 100). */
 export async function opsOfMonth(month) {
@@ -183,7 +184,7 @@ async function fromBreakdown(scope, month, n) {
     prev_month_total: r.prev_to_date_total ?? r.prev_month_total,
     delta_pct: r.prev_to_date_total != null && r.prev_to_date_total ? Math.round((100 * (r.month_total - r.prev_to_date_total)) / r.prev_to_date_total) : r.delta_pct,
     list_total: r.total, list_period: "window",
-    categories: (r.categories || []).map(c => ({ ...c, key: c.code, group_code: c.group_code || S.catGroup.get(c.category_id)?.code || (c.code || "").split(".")[0] })),
+    categories: (r.categories || []).map(c => ({ ...c, key: c.code, group_code: c.group_code || S.catGroup.get(c.category_id)?.code || catGroupCode(c.code) })),
     places, places_count: r.places_count ?? places.length,
     people: (r.people || []).map(p => ({ ...p, key: String(p.person_id ?? p.key) })),
     ops,

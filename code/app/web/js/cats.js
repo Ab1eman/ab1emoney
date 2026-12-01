@@ -62,7 +62,19 @@ export function registerMeta(groups = [], iconList = null) {
   META_GROUP.clear(); META_CAT.clear();
   groups.forEach(g => { META_GROUP.set(g.code, g); (g.categories || []).forEach(c => META_CAT.set(c.code, { ...c, group: g })); });
 }
-export function groupColor(code, fallback) { return GROUP_COLORS[code] || fallback || META_GROUP.get(code)?.color || "#8E98A6"; }
+// Цвет группы: выбранный в приложении (из палитры ниже) или цвет своей группы — из данных; у групп дерева по умолчанию
+// в базе лежат цвета начального набора — для них палитра B3 (читается на светлом и тёмном), пока пользователь не выбрал свой.
+const PALETTE_SET = new Set(Object.values(GROUP_COLORS).map(c => c.toLowerCase()));
+export function groupColor(code, fallback) {
+  const fb = typeof fallback === "string" && fallback.startsWith("#") ? fallback : "";
+  const data = (META_GROUP.get(code)?.color || fb).toLowerCase();
+  if (data && (PALETTE_SET.has(data) || !GROUP_COLORS[code])) return data;
+  return GROUP_COLORS[code] || data || fallback || "#8E98A6";
+}
+/** выбран ли цвет группы в приложении (иначе — «по умолчанию») */
+export function isPaletteColor(c) { return !!c && PALETTE_SET.has(String(c).toLowerCase()); }
+/** Код группы категории — из дерева (после переезда категории в другую группу начало кода с группой не совпадает). */
+export function catGroupCode(code) { return META_CAT.get(code)?.group?.code || (code || "").split(".")[0]; }
 /** Значки, которые можно выбрать категории: список ядра (meta.category_icons — сверен с icons.js тестом ядра);
  *  если ядро старое и списка нет — этот запасной. */
 const FALLBACK_CHOICES = ["utensils", "coffee", "cart", "gift", "bus", "car", "plane", "home", "users", "user", "heart", "pill",
@@ -85,7 +97,7 @@ export function catDefaultIcon(code) {
   const c = META_CAT.get(code), low = s => (s || "").toLowerCase().replace(/ё/g, "е");
   const pick = text => NAME_ICON.find(([re]) => re.test(text))?.[1];
   // порядок: название категории → значок своей группы из базы → подсказка категории → значок группы по умолчанию
-  const gcode = code.split(".")[0];
+  const gcode = catGroupCode(code);
   return pick(low(c?.name)) || (!GROUP_ICON[gcode] && groupIconName(gcode)) || pick(low(c?.hint)) || GROUP_ICON[gcode] || "box";
 }
 function groupIconName(gcode) { const e = META_GROUP.get(gcode)?.icon; return e ? EMOJI_ICON[e] || EMOJI_ICON[e.replace(/️/g, "")] || null : null; }

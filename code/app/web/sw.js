@@ -3,7 +3,7 @@
 // чтобы обновления приходили сразу, а без сети всё открывалось.
 // GET api/v1/… (и моки docs/fixtures, docs/examples) — сеть с запасным кэшем.
 // Записи (POST/PATCH/PUT/DELETE) НЕ трогаем: очередь — в api.js / IndexedDB.
-const VERSION = "budget-b3-v39"; // = BUILD в js/version.js
+const VERSION = "budget-b3-v40"; // = BUILD в js/version.js
 const SHELL = [
   "./", "index.html", "manifest.webmanifest", "styleguide.html",
   "css/app.css", "css/screens.css",

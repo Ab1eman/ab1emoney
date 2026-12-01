@@ -51,14 +51,14 @@ export async function mount(el, params, ctx) {
       ${other.length ? html`<div class="sec-title"><span>Годовые и разовые</span></div><div class="card list">${other.map(obRow)}</div>` : ""}
       <div class="sec-title"><span>Доходы · ${fmtMonth(month).split(" ")[0].toLowerCase()}</span><button class="link-btn" data-act="add-inc">+ добавить</button></div>
       <div class="card list">${inc.map(i => row({
-        lead: catIco(sourceCat(i.source), "income", { size: 40 }), title: i.title,
+        lead: catIco(sourceCat(i.source), null, { size: 40 }), title: i.title,
         sub: html`${fmtWindow(i.window_from, i.window_to)}${i.account_id ? ` · ${accShort(i.account_id)}` : ""}${i.note ? ` · ${i.note}` : ""}`,
         side: html`${amt(i.amount, { cur: i.currency })}${i.status === "received" ? html`<div class="row-sub pos">пришло ✓</div>` : html`<button class="btn btn-sm btn-pos" data-act="recv" data-id="${i.id}">Пришло</button>`}`,
         act: "inc", attrs: `data-id="${i.id}"`,
       }))}</div>
       <div class="sec-title"><span>Постоянные доходы</span><button class="link-btn" data-act="add-plan">+ добавить</button></div>
       ${plans.length ? html`<div class="card list">${plans.map(pl => row({
-        lead: catIco(sourceCat(pl.source), "income", { size: 40 }), title: pl.title,
+        lead: catIco(sourceCat(pl.source), null, { size: 40 }), title: pl.title,
         sub: `каждый месяц ${pl.day_from}${pl.day_to && pl.day_to !== pl.day_from ? `–${pl.day_to}` : ""}-го${pl.account_id ? ` · ${accShort(pl.account_id)}` : ""}${pl.note ? ` · ${pl.note}` : ""}`,
         side: amt(pl.amount, { cur: pl.currency }), act: "plan", attrs: `data-id="${pl.id}"`,
       }))}</div>` : html`<div class="card"><p class="field-hint" style="margin:0">Зарплата, выплаты каждый месяц — добавь, и ожидание будет появляться само.</p></div>`}
@@ -95,7 +95,8 @@ export async function mount(el, params, ctx) {
   return off;
 }
 // источник плана дохода → его категория из базы (код «income.<источник>»), иначе — прочие доходы
-function sourceCat(src) { return src && catByCode(`income.${src}`) ? `income.${src}` : "income.other"; }
+// source ожидаемого дохода: код категории без «income.» (группа по умолчанию) или целиком, с точкой (своя группа доходов)
+function sourceCat(src) { const code = !src ? "" : src.includes(".") ? src : `income.${src}`; return code && catByCode(code) ? code : "income.other"; }
 
 // ------------------------------------------------------------------ календарь
 const CAL_COLORS = { income: "var(--pos)", obligation: "var(--neg)", promise: "var(--accent)", purchase: "var(--warn)", limit: "var(--warn)" };

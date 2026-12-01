@@ -8,7 +8,7 @@ import { S, loadMeta } from "../store.js";
 import { plural } from "../format.js";
 import { apiGet, apiDirect, isMock, invalidate } from "../api.js";
 import { topbar, pickCategory } from "./common.js";
-import { iconChoices, catDefaultIcon, groupColor, GROUP_COLORS } from "../cats.js";
+import { iconChoices, catDefaultIcon, groupColor, isPaletteColor, GROUP_COLORS } from "../cats.js";
 import { glyph } from "../icons.js";
 import { tg } from "../tg.js";
 
@@ -16,7 +16,8 @@ import { tg } from "../tg.js";
 const PALETTE = [...new Set(Object.values(GROUP_COLORS))];
 const MOVED = { operations: ["операция", "операции", "операций"], templates: ["шаблон", "шаблона", "шаблонов"], rules: ["правило", "правила", "правил"],
   obligations: ["обязательный", "обязательных", "обязательных"], limits: ["лимит", "лимита", "лимитов"], incomes: ["ожидаемый доход", "ожидаемых дохода", "ожидаемых доходов"],
-  purchases: ["покупка", "покупки", "покупок"], drafts: ["черновик", "черновика", "черновиков"], limits_removed: ["лимит убран", "лимита убрано", "лимитов убрано"] };
+  purchases: ["покупка", "покупки", "покупок"], income_plans: ["постоянный доход", "постоянных дохода", "постоянных доходов"],
+  expected_incomes: ["ожидаемый доход", "ожидаемых дохода", "ожидаемых доходов"], drafts: ["черновик", "черновика", "черновиков"], limits_removed: ["лимит убран", "лимита убрано", "лимитов убрано"] };
 const counted = obj => Object.entries(obj || {}).filter(([, v]) => v).map(([k, v]) => `${v} ${MOVED[k] ? plural(v, ...MOVED[k]) : k}`).join(", ");
 const why = e => e?.details?.fields ? Object.values(e.details.fields)[0] : e?.status === 0 ? "Нет связи — ничего не отправлено" : e?.message || "Не получилось";
 const attr = s => String(s ?? "").replace(/[&"<>]/g, c => ({ "&": "&amp;", '"': "&quot;", "<": "&lt;", ">": "&gt;" })[c]);
@@ -121,7 +122,7 @@ export async function mount(el, params, ctx) {
   // ---- группа: название, цвет, «в средних», скрыть, удалить (только пустую)
   function groupSheet(g) {
     const isNew = !g;
-    let color = g?.color || null;
+    let color = isPaletteColor(g?.color) ? g.color : null; // цвет начального набора = «по умолчанию»
     const s = openSheet({
       title: isNew ? `Новая группа ${kind === "income" ? "доходов" : "расходов"}` : g.name,
       body: html`<label class="field"><span class="field-label">Название</span><input class="input input-lg" name="name" maxlength="60" autocomplete="off" value="${g?.name || ""}" placeholder="${kind === "income" ? "например: Подработки" : "например: Спорт"}"></label>
@@ -146,7 +147,8 @@ export async function mount(el, params, ctx) {
       try {
         if (isNew) await write("POST", "category-groups", { ...body, kind }, "Группа добавлена");
         else {
-          const diff = Object.fromEntries(Object.entries(body).filter(([k, v]) => (g[k] ?? null) !== v));
+          const was = { ...g, color: isPaletteColor(g.color) ? g.color : null };
+          const diff = Object.fromEntries(Object.entries(body).filter(([k, v]) => (was[k] ?? null) !== v));
           if (!Object.keys(diff).length) { s.close(); toast("Без изменений", { timeout: 1500 }); return; }
           await write("PATCH", `category-groups/${g.id}`, diff, "Сохранил");
         }
@@ -177,7 +179,7 @@ export async function mount(el, params, ctx) {
         ${g.kind === "expense" ? toggle("in_avg", c ? c.in_avg !== false : true, { label: "В средних тратах", sub: "выкл. — категория не входит в «обычные траты в среднем»" }) : ""}
         <button class="btn btn-primary btn-lg btn-block" data-ok>${isNew ? "Добавить" : "Сохранить"}</button>
         ${!isNew ? html`<button class="btn btn-block" data-hide>${ico(c.is_archived ? "eye" : "archive", { size: 18 })} ${c.is_archived ? "Вернуть категорию" : "Скрыть категорию"}</button>
-          <button class="btn btn-danger-soft btn-block" data-del>${ico("trash", { size: 18 })} Удалить категорию</button>` : ""}`,
+          ${c.is_system ? html`<p class="field-hint">На этой категории держится само приложение: её можно переименовать или скрыть, но не удалить.</p>` : html`<button class="btn btn-danger-soft btn-block" data-del>${ico("trash", { size: 18 })} Удалить категорию</button>`}` : ""}`,
     });
     on(s.body, "click", "[data-act=pick-group]", b => {
       st.group = Number(b.dataset.val);

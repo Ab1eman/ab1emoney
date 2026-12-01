@@ -2,7 +2,7 @@
 // суммы, иконки категорий, аватары, строки списков, тосты, листы снизу, пустые состояния, скелетоны.
 import { icon } from "./icons.js";
 import { money, fmtNum, initials } from "./format.js";
-import { catEmoji, groupColor } from "./cats.js";
+import { catEmoji, groupColor, catGroupCode } from "./cats.js";
 import { tg } from "./tg.js";
 
 // ------------------------------------------------------------------ html
@@ -130,7 +130,7 @@ export function amt(minor, { cur = "KGS", sign = true, cls = "", round = false, 
 
 /** Иконка категории: эмодзи в круге цвета группы. */
 export function catIco(code, groupCode, { size = 40, emoji, color } = {}) {
-  const c = color || groupColor(groupCode || (code || "").split(".")[0]);
+  const c = color || groupColor(groupCode || catGroupCode(code));
   const e = emoji || catEmoji(code);
   return html`<span class="cat-ico" style="--c:${c};--s:${size}px">${e}</span>`;
 }
