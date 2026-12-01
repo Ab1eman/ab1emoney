@@ -24,6 +24,15 @@ dbs = [p for p in [data / "core.sqlite", data / "budget.sqlite"] if p.is_file()]
 dbs += sorted((data / "budgets").glob("*/budget.sqlite")) if (data / "budgets").is_dir() else []
 if not dbs:
     sys.exit(f"нет ни одной базы в {data}")
+# с аккаунтами: каждый живой бюджет из core.budgets обязан иметь свой файл — иначе копия неполная
+core = data / "core.sqlite"
+if core.is_file():
+    con = sqlite3.connect(f"file:{core}?mode=ro", uri=True)
+    listed = [r[0] for r in con.execute("SELECT public_id FROM budgets WHERE status IN ('ok', 'archived')")]
+    con.close()
+    missing = [b for b in listed if not (data / "budgets" / b / "budget.sqlite").is_file()]
+    if missing:
+        sys.exit(f"в core.budgets есть бюджеты без файла базы: {', '.join(missing)}")
 manifest = []
 for src_path in dbs:
     rel = src_path.relative_to(data)
