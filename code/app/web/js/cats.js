@@ -26,7 +26,8 @@ export const CAT_ICON = {
   "income.salary": "briefcase", "income.micro": "puzzle", "income.family": "users", "income.interest": "trend", "income.other": "coins",
 };
 export const GROUP_ICON = {
-  food: "utensils", transport: "bus", family: "users", subs: "repeat", fun: "gamepad", shop: "bag",
+  // у подписок — карта (регулярное списание), не стрелки: ⇄ — это «перевод между своими»
+  food: "utensils", transport: "bus", family: "users", subs: "card", fun: "gamepad", shop: "bag",
   health: "pill", comm: "smartphone", gov: "landmark", bank: "bank", edu: "graduation", other: "box", travel: "plane", income: "coins",
 };
 
@@ -51,8 +52,11 @@ const META_GROUP = new Map(), META_CAT = new Map();
 const EMOJI_ICON = { "💜": "heart", "❤": "heart", "❤️": "heart", "💞": "heart", "💕": "heart", "💖": "heart", "🏠": "home", "🏡": "home",
   "💰": "coins", "💵": "banknote", "🎁": "gift", "🚗": "car", "✈": "plane", "✈️": "plane", "🎓": "graduation", "💊": "pill", "🛍": "bag", "🛍️": "bag",
   "🍽": "utensils", "🍽️": "utensils", "☕": "coffee", "🐾": "heart", "👶": "heart", "📚": "graduation", "🏋": "heart", "🎮": "gamepad" };
+// по общим словам в названии и подсказке категории (никаких названий сервисов и брендов)
 const NAME_ICON = [[/квартир|аренд|жиль/, "home"], [/зарплат|оклад/, "briefcase"], [/компенсац|налог/, "receipt"], [/подарк|подарок/, "gift"],
-  [/курс|обучен|академ/, "graduation"], [/подработ|проект|фриланс/, "puzzle"]];
+  [/курс|обучен|академ|школ|academy|school|course/, "graduation"], [/подработ|проект|фриланс/, "puzzle"],
+  [/(^|[^а-яa-z])(ии|ai)([^а-яa-z]|$)|нейросет|ассистент|чат-?бот/, "bot"], [/диск|облак|хранилищ|бэкап|резервн|хостинг|сервер|домен/, "cloud"],
+  [/игр|гейм|game/, "gamepad"], [/кино|фильм|сериал|видео|стрим/, "ticket"], [/связь|интернет|мобильн/, "smartphone"]];
 export function registerMeta(groups = []) {
   META_GROUP.clear(); META_CAT.clear();
   groups.forEach(g => { META_GROUP.set(g.code, g); (g.categories || []).forEach(c => META_CAT.set(c.code, { ...c, group: g })); });
@@ -61,10 +65,11 @@ export function groupColor(code, fallback) { return GROUP_COLORS[code] || fallba
 export function catIconName(code) {
   if (!code) return "box";
   if (CAT_ICON[code]) return CAT_ICON[code];
-  const c = META_CAT.get(code), name = (c?.name || "").toLowerCase();
-  const byName = NAME_ICON.find(([re]) => re.test(name));
-  if (byName) return byName[1];
-  return GROUP_ICON[code.split(".")[0]] || groupIconName(code.split(".")[0]) || "box";
+  const c = META_CAT.get(code), low = s => (s || "").toLowerCase().replace(/ё/g, "е");
+  const pick = text => NAME_ICON.find(([re]) => re.test(text))?.[1];
+  // порядок: название категории → значок своей группы из базы → подсказка категории → значок группы по умолчанию
+  const gcode = code.split(".")[0];
+  return pick(low(c?.name)) || (!GROUP_ICON[gcode] && groupIconName(gcode)) || pick(low(c?.hint)) || GROUP_ICON[gcode] || "box";
 }
 function groupIconName(gcode) { const e = META_GROUP.get(gcode)?.icon; return e ? EMOJI_ICON[e] || EMOJI_ICON[e.replace(/️/g, "")] || null : null; }
 /** Историческое имя: раньше эмодзи, теперь — иконка категории для вставки в шаблон. */
