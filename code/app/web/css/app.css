@@ -310,14 +310,19 @@ img { display: block; max-width: 100%; }
 @keyframes toastTimer { from { transform: scaleX(1); } to { transform: scaleX(0); } }
 
 /* ============================================================ листы снизу */
-.sheet-wrap { position: fixed; inset: 0; z-index: 80; }
+/* Шторки (v43): высота по содержимому, не больше 85% экрана (в Telegram — от его стабильной высоты --app-h);
+   фон под шторкой не прокручивается (body фиксируется в ui.js), закрытие — свайп вниз, крестик, тап по фону, «Назад». */
+.sheet-wrap { position: fixed; inset: 0; z-index: 80; overscroll-behavior: contain; }
+.sheet-backdrop { touch-action: none; }
 .sheet-backdrop { position: absolute; inset: 0; background: rgba(8, 10, 16, .42); opacity: 0; transition: opacity .25s; }
-.sheet { position: absolute; left: 0; right: 0; bottom: 0; max-height: calc(100dvh - 40px - var(--safe-t)); display: flex; flex-direction: column;
+.sheet { position: absolute; left: 0; right: 0; bottom: 0; max-height: min(85dvh, calc(var(--app-h, 100dvh) * .85)); display: flex; flex-direction: column;
   background: var(--surface); border-radius: var(--r-xl) var(--r-xl) 0 0; box-shadow: var(--shadow-2); transform: translateY(105%); transition: transform .3s var(--ease); padding-bottom: var(--safe-b); }
-.sheet.full { height: calc(100dvh - 40px - var(--safe-t)); }
+.sheet.full { height: min(85dvh, calc(var(--app-h, 100dvh) * .85)); }
 .sheet-wrap.in .sheet-backdrop { opacity: 1; }
 .sheet-wrap.in .sheet { transform: none; }
-.sheet-handle { padding: 8px 0 2px; display: grid; place-items: center; cursor: grab; touch-action: none; }
+.sheet-handle { padding: 10px 0 6px; display: grid; place-items: center; cursor: grab; touch-action: none; }
+.sheet-head { touch-action: none; }
+body.sheet-lock { position: fixed; left: 0; right: 0; width: 100%; overflow: hidden; }
 .sheet-handle span { width: 40px; height: 5px; border-radius: 3px; background: var(--surface-3); }
 .sheet-head { display: flex; align-items: center; gap: 8px; padding: 2px 8px 6px 20px; }
 .sheet-head h2 { flex: 1; font-size: 19px; font-weight: 750; letter-spacing: -.01em; }
@@ -427,3 +432,18 @@ img { display: block; max-width: 100%; }
   .chart.fx *, .chart-pop { animation: none !important; transition: none !important; }
 }
 .spark.chart { width: 64px; display: block; flex: 0 0 auto; }
+
+/* ---------- v44 (пачка Q-1): длинные названия без пробелов и крупные суммы не раздвигают экран.
+   Корень: у flex- и grid-детей min-width:auto = ширина содержимого; у одноколоночной сетки без колонок — тоже. ---------- */
+.form-grid { grid-template-columns: minmax(0, 1fr); }
+.form-grid > *, .card > *, .screen > *, .note > *, .row-main > * { min-width: 0; }
+.card-head > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card-head > :not(:first-child) { flex: none; }
+.chip { max-width: 100%; min-width: 0; }
+.chip-l { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.btn-row { flex-wrap: wrap; }
+.btn-row > .btn { min-width: 0; }
+.btn { max-width: 100%; }
+.empty-text, .note > span, .field-hint, .sheet-text { overflow-wrap: anywhere; }
+.sheet-head h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sheet-body > * { min-width: 0; }

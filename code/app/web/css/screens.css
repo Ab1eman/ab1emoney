@@ -30,6 +30,9 @@
 .amount-meta { display: flex; align-items: center; justify-content: center; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
 .acc-pill { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px 0 8px; border-radius: 999px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); font-size: 13.5px; font-weight: 650; color: var(--text-2); }
 .acc-pill .ico:first-child { width: 18px; height: 18px; }
+.acc-pill { max-width: 100%; min-width: 0; }
+.acc-pill > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acc-pill > .ico { flex: none; }
 .amount-hint { min-height: 22px; margin-top: 6px; font-size: 13.5px; }
 .fee-note { display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; font-weight: 600; color: color-mix(in srgb, var(--warn) 80%, var(--text)); background: var(--warn-soft); padding: 4px 10px; border-radius: 999px; }
 .fee-note u { text-decoration-color: color-mix(in srgb, var(--warn) 50%, transparent); text-underline-offset: 2px; }
@@ -512,3 +515,6 @@ body[data-route="setup"] .tabbar { display: none; }
 .swatch { width: 32px; height: 32px; border-radius: 50%; background: var(--c); box-shadow: inset 0 0 0 1px var(--line); display: grid; place-items: center; color: var(--text-3); }
 .swatch.auto { background: var(--surface-2); }
 .swatch.on { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent); }
+
+/* v43: диагностика входа Telegram на экране «Откройте через кнопку бота» */
+.boot-diag { margin-top: 16px; font-size: 11.5px; line-height: 1.5; color: var(--text-3); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; text-align: center; }

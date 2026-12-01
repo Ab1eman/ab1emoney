@@ -178,7 +178,7 @@ export function seg(name, options, value) {
 }
 
 export function chip(label, { on = false, act = "", val = "", emoji = "", color = "", cls = "", attrs = "" } = {}) {
-  return html`<button type="button" class="chip ${on ? "on" : ""} ${cls}" ${act ? raw(`data-act="${esc(act)}"`) : ""} data-val="${val}" ${color ? raw(`style="--c:${esc(color)}"`) : ""} ${raw(attrs)}>${emoji ? html`<span class="chip-emoji">${emoji}</span>` : ""}${label}</button>`;
+  return html`<button type="button" class="chip ${on ? "on" : ""} ${cls}" ${act ? raw(`data-act="${esc(act)}"`) : ""} data-val="${val}" ${color ? raw(`style="--c:${esc(color)}"`) : ""} ${raw(attrs)}>${emoji ? html`<span class="chip-emoji">${emoji}</span>` : ""}<span class="chip-l">${label}</span></button>`;
 }
 
 export function toggle(name, checked, { label = "", sub = "" } = {}) {
@@ -218,6 +218,21 @@ export function toast(text, { action, onAction, timeout = 4000, kind = "" } = {}
 
 // ------------------------------------------------------------------ листы снизу
 const sheets = [];
+// блокировка прокрутки страницы под шторками: body фиксируется на текущей позиции, после закрытия — возврат туда же
+let lockedY = null;
+function lockScroll() {
+  if (lockedY !== null) return;
+  lockedY = window.scrollY;
+  document.body.style.top = `-${lockedY}px`;
+  document.body.classList.add("sheet-lock");
+}
+function unlockScroll() {
+  if (lockedY === null) return;
+  const y = lockedY; lockedY = null;
+  document.body.classList.remove("sheet-lock");
+  document.body.style.top = "";
+  window.scrollTo(0, y);
+}
 export function openSheet({ title, body, cls = "", onMount, onClose, footer, full = false }) {
   const wrap = document.createElement("div");
   wrap.className = `sheet-wrap ${cls}`;
@@ -239,6 +254,7 @@ export function openSheet({ title, body, cls = "", onMount, onClose, footer, ful
       if (closed) return; closed = true;
       wrap.classList.remove("in");
       const i = sheets.indexOf(api); if (i >= 0) sheets.splice(i, 1);
+      if (!sheets.length) unlockScroll();
       tg.syncBack();
       setTimeout(() => wrap.remove(), 260);
       onClose?.(reason);
@@ -255,14 +271,36 @@ export function openSheet({ title, body, cls = "", onMount, onClose, footer, ful
     const btn = sheet.querySelector("[data-ok], .sheet-foot .btn-primary, .sheet-body .btn-primary");
     if (btn && !btn.disabled) { e.preventDefault(); btn.click(); }
   });
-  // свайп вниз за ручку
-  const handle = wrap.querySelector("[data-drag]");
-  let y0 = null, dy = 0;
-  const down = e => { y0 = e.clientY; dy = 0; sheet.style.transition = "none"; handle.setPointerCapture?.(e.pointerId); };
-  const move = e => { if (y0 === null) return; dy = Math.max(0, e.clientY - y0); sheet.style.transform = `translateY(${dy}px)`; };
-  const up = () => { if (y0 === null) return; y0 = null; sheet.style.transition = ""; sheet.style.transform = ""; if (dy > 90) api.close("swipe"); };
-  handle.addEventListener("pointerdown", down); handle.addEventListener("pointermove", move);
-  handle.addEventListener("pointerup", up); handle.addEventListener("pointercancel", up);
+  // свайп вниз: за ручку и заголовок — всегда; за содержимое — когда оно прокручено к началу и тянут вниз
+  let y0 = null, t0 = 0, dy = 0, fromBody = false, dragging = false;
+  const handleEl = wrap.querySelector("[data-drag]");
+  const canDrag = () => handleEl && getComputedStyle(handleEl).display !== "none"; // на компьютере шторка по центру, без ручки — свайпа нет
+  const start = (y, inBody) => { if (!canDrag()) return; y0 = y; t0 = performance.now(); dy = 0; fromBody = inBody; dragging = !inBody; };
+  const moveTo = y => {
+    if (y0 === null) return false;
+    const d = y - y0;
+    if (!dragging) { if (d > 6 && bodyEl.scrollTop <= 0) { dragging = true; y0 = y; } else { if (d < -6) y0 = null; return false; } }
+    dy = Math.max(0, y - y0); sheet.style.transition = "none"; sheet.style.transform = `translateY(${dy}px)`; return true;
+  };
+  const end = () => {
+    if (y0 === null && !dragging) return;
+    const fast = dy > 40 && dy / Math.max(1, performance.now() - t0) > 0.6;
+    y0 = null; sheet.style.transition = ""; sheet.style.transform = "";
+    if (dragging && (dy > Math.min(120, sheet.offsetHeight * 0.25) || fast)) api.close("swipe");
+    dragging = false; dy = 0;
+  };
+  const grip = [handleEl, wrap.querySelector(".sheet-head")].filter(Boolean);
+  grip.forEach(g => {
+    g.addEventListener("pointerdown", e => { if (e.target.closest("button")) return; start(e.clientY, false); try { g.setPointerCapture?.(e.pointerId); } catch {} });
+    g.addEventListener("pointermove", e => moveTo(e.clientY));
+    g.addEventListener("pointerup", end); g.addEventListener("pointercancel", end);
+  });
+  bodyEl.addEventListener("touchstart", e => { if (e.touches.length === 1 && bodyEl.scrollTop <= 0) start(e.touches[0].clientY, true); }, { passive: true });
+  bodyEl.addEventListener("touchmove", e => { if (fromBody && moveTo(e.touches[0].clientY) && e.cancelable) e.preventDefault(); }, { passive: false });
+  bodyEl.addEventListener("touchend", () => { if (fromBody) end(); }); bodyEl.addEventListener("touchcancel", () => { if (fromBody) end(); });
+  // фон под шторкой не прокручивается (iOS и Telegram прокручивают body сквозь фиксированный слой)
+  wrap.querySelector(".sheet-backdrop").addEventListener("touchmove", e => { if (e.cancelable) e.preventDefault(); }, { passive: false });
+  if (!sheets.length) lockScroll();
   sheets.push(api);
   requestAnimationFrame(() => wrap.classList.add("in"));
   tg.syncBack();

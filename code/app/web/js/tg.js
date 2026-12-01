@@ -92,6 +92,8 @@ export const tg = {
     } catch { /* скрипт Telegram не загрузился — initData всё равно возьмём из адреса запуска (launchInitData) */ }
     W = window.Telegram?.WebApp || null;
     if (!W) return !!launchInitData();
+    // некоторые клиенты (Telegram Desktop) отдают initData не сразу — ждём до 1,5 с, прежде чем решать
+    for (let i = 0; i < 15 && !W.initData && !launchInitData(); i++) await new Promise(r => setTimeout(r, 100));
     W.ready(); W.expand?.();
     try { W.disableVerticalSwipes?.(); } catch {}
     applyTheme();
@@ -113,6 +115,22 @@ export const tg = {
   /** Есть ли признаки запуска из Telegram (даже если скрипт Telegram не загрузился). */
   get launched() { return detect(); },
   initData() { return W?.initData || launchInitData(); },
+  /** Диагностика входа для экрана «Откройте через кнопку бота» — только признаки и длины, без самих значений. */
+  diag() {
+    const sdk = document.getElementById("tg-sdk");
+    let saved = "", plat = "";
+    try { saved = sessionStorage.getItem("tg_hash") || ""; } catch {}
+    try { plat = new URLSearchParams((saved || location.hash).replace(/^#/, "")).get("tgWebAppPlatform") || ""; } catch {}
+    const w = window.Telegram?.WebApp;
+    return {
+      platform: w?.platform || plat || "—", version: w?.version || "—",
+      sdk: sdk ? (sdk.dataset.state || "грузится") : (w ? "есть" : "нет"),
+      webApp: !!w, initData: (w?.initData || "").length, fromLaunch: launchInitData().length,
+      hashData: (location.hash || "").includes("tgWebAppData="), savedHash: !!saved,
+      searchTg: /tgWebApp/.test(location.search), proxy: !!window.TelegramWebviewProxy,
+      notify: typeof window.external?.notify === "function", path: location.pathname,
+    };
+  },
   user() { return W?.initDataUnsafe?.user || null; },
   configureBack({ needBack, onBack }) { needBackFn = needBack; backFn = onBack; tg.syncBack(); },
   syncBack() {

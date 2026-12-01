@@ -395,7 +395,9 @@ async function boot() {
           ? { emoji: "🔒", title: "Откройте через кнопку бота", text: "Telegram не передал данные входа. Закройте это окно и откройте приложение кнопкой «Открыть» в чате бота (или меню бота)." }
           : { emoji: "🔒", title: "Нужен вход", text: "Откройте приложение по своему адресу — вход через Cloudflare Access — или через бота в Telegram." })
       : { emoji: "📡", title: "Нет связи с сервером", text: api.isMock() ? "Моки не загрузились. Запусти сервер моков (contract.md §10.3)." : "И сохранённых данных пока нет. Проверь интернет и попробуйте ещё раз." };
-    render($("#main"), html`<div class="screen" style="padding-top:40px">${empty({ ...view, action: html`<button class="btn btn-primary" data-boot-retry>Повторить</button>` })}</div>`);
+    const d = e?.status === 401 && inTg ? tg.diag() : null;
+    const diag = d ? html`<p class="boot-diag">Для поддержки: ${d.platform} · Telegram ${d.version} · скрипт: ${d.sdk} · WebApp: ${d.webApp ? "да" : "нет"} · initData: ${d.initData} · из адреса: ${d.fromLaunch} · hash: ${d.hashData ? "да" : "нет"} · сохранён: ${d.savedHash ? "да" : "нет"} · search: ${d.searchTg ? "да" : "нет"} · proxy: ${d.proxy ? "да" : "нет"} · ${d.path} · ${BUILD}</p>` : "";
+    render($("#main"), html`<div class="screen" style="padding-top:40px">${empty({ ...view, action: html`<button class="btn btn-primary" data-boot-retry>Повторить</button>${diag}` })}</div>`);
     $("#main").querySelector("[data-boot-retry]")?.addEventListener("click", () => location.reload());
     if (tg.active) tg.haptic?.("error");
     return;
