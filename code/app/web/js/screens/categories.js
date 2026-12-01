@@ -68,7 +68,7 @@ export async function mount(el, params, ctx) {
     const live = cats.filter(c => !c.is_archived), hidden = cats.filter(c => c.is_archived);
     const color = groupColor(g.code, g.color);
     return html`<div class="sec-title cat-group-head" style="--c:${color}">
-        <span><i class="dot" style="background:${color}"></i>${g.name}${g.is_archived ? html` ${badge("скрыта")}` : ""}${!g.in_avg ? html` ${badge("не в средних")}` : ""}</span>
+        <span><i class="dot" style="background:${color}"></i><span class="g-name" title="${g.name}">${g.name}</span>${g.is_archived ? html` ${badge("скрыта")}` : ""}${!g.in_avg ? html` ${badge("не в средних")}` : ""}</span>
         <span class="cat-tools">
           ${i >= 0 ? html`<button class="icon-btn sm" data-act="g-up" data-id="${g.id}" aria-label="Выше" ${i === 0 ? "disabled" : ""}>${ico("chevU", { size: 18 })}</button>
           <button class="icon-btn sm" data-act="g-down" data-id="${g.id}" aria-label="Ниже" ${i === n - 1 ? "disabled" : ""}>${ico("chevD", { size: 18 })}</button>` : ""}

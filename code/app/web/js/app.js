@@ -400,6 +400,12 @@ async function boot() {
     render($("#main"), html`<div class="screen" style="padding-top:40px">${empty({ ...view, action: html`<button class="btn btn-primary" data-boot-retry>Повторить</button>${diag}` })}</div>`);
     $("#main").querySelector("[data-boot-retry]")?.addEventListener("click", () => location.reload());
     if (tg.active) tg.haptic?.("error");
+    // 401 при живом service worker старой сборки: он мог терять заголовок входа — новый SW заменяет его сразу,
+    // как только возьмёт управление, — один раз перезагружаемся сами (без петли: флаг в sessionStorage)
+    if (e?.status === 401 && navigator.serviceWorker?.controller && !sessionStorage.getItem("sw_auth_reload")) {
+      navigator.serviceWorker.addEventListener("controllerchange", () => { sessionStorage.setItem("sw_auth_reload", "1"); location.reload(); }, { once: true });
+      navigator.serviceWorker.getRegistration().then(r => r?.update()).catch(() => {});
+    }
     return;
   }
   { const st = history.state || {}; depth = typeof st.depth === "number" ? st.depth : 0; history.replaceState({ ...st, depth }, ""); }

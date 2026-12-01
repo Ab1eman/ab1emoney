@@ -447,3 +447,10 @@ body.sheet-lock { position: fixed; left: 0; right: 0; width: 100%; overflow: hid
 .empty-text, .note > span, .field-hint, .sheet-text { overflow-wrap: anywhere; }
 .sheet-head h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sheet-body > * { min-width: 0; }
+
+/* v45: только вертикальная прокрутка (просьба владельца: «уходит вправо — пустое место по бокам»).
+   html — hidden (уходит во viewport, sticky не ломается), body — clip (не делает body прокручиваемым контейнером);
+   горизонтальные ленты (чипы, вкладки) прокручиваются внутри себя, как раньше. */
+html { overflow-x: hidden; overscroll-behavior-x: none; }
+body, .app, .main, .screen { overflow-x: clip; }
+body { overscroll-behavior-x: none; max-width: 100vw; }

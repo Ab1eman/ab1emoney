@@ -1,9 +1,12 @@
 // Service worker — B3 (contract.md §2, §5.5). Scope — относительный (./).
 // Оболочка (index.html, js/, css/, icons/) — заранее в кэше; отдаём «сеть, а если её нет за 3 с — кэш»,
 // чтобы обновления приходили сразу, а без сети всё открывалось.
-// GET api/v1/… (и моки docs/fixtures, docs/examples) — сеть с запасным кэшем.
+// Запросы к API (api/v1/…, в том числе /tg/api/v1/…) service worker НЕ трогает вообще: браузер шлёт их сам, со всеми
+// заголовками (X-Telegram-Init-Data). Раньше SW пересобирал запрос по одному адресу — заголовок терялся, и Telegram Desktop
+// (там SW активен, в отличие от iPhone) получал 401. Офлайн-копия данных — в IndexedDB (api.js), не здесь.
+// Моки (docs/fixtures, docs/examples) — сеть с запасным кэшем.
 // Записи (POST/PATCH/PUT/DELETE) НЕ трогаем: очередь — в api.js / IndexedDB.
-const VERSION = "budget-b3-v43"; // = BUILD в js/version.js
+const VERSION = "budget-b3-v45"; // = BUILD в js/version.js
 const SHELL = [
   "./", "index.html", "manifest.webmanifest", "styleguide.html",
   "css/app.css", "css/screens.css",
@@ -19,7 +22,8 @@ self.addEventListener("install", e => {
   e.waitUntil(caches.open(VERSION).then(c => Promise.all(SHELL.map(u => c.add(new Request(u, { cache: "reload" })).catch(() => null))))
     .then(() => caches.keys())
     .then(keys => {
-      const oldNoBanner = keys.some(k => { const m = /^budget-b3-v(\d+)$/.exec(k); return m && Number(m[1]) < 12; });
+      // до v45 SW терял заголовки API-запросов — такую версию заменяем сразу, без баннера «Обновить» (на экране ошибки входа его не видно)
+      const oldNoBanner = keys.some(k => { const m = /^budget-b3-v(\d+)$/.exec(k); return m && Number(m[1]) < 45; });
       if (!self.registration.active || oldNoBanner) return self.skipWaiting();
     }));
 });
@@ -51,8 +55,8 @@ self.addEventListener("fetch", e => {
   if (url.origin !== location.origin) return; // telegram.org и прочее — мимо
   const p = url.pathname;
   if (p.includes("/s/") || p.includes("/share/")) return; // страница должника — без SW приложения (отзыв №24)
-  if (p.includes("/api/v1/") || p.includes("/docs/fixtures/") || p.includes("/docs/examples/")) {
-    if (p.includes("/export/") || p.includes("/backups/") || p.endsWith("/photo")) return; // файлы — напрямую
+  if (p.includes("/api/")) return; // API — мимо SW, запрос уходит как есть, с заголовками
+  if (p.includes("/docs/fixtures/") || p.includes("/docs/examples/")) {
     e.respondWith(networkFirst(req, VERSION + "-data", 0));
     return;
   }
