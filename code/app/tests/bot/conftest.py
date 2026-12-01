@@ -1,16 +1,30 @@
 """Фикстуры тестов бота. Базы — копии эталонной seed-базы во временной папке;
-рабочая data/budget.sqlite не открывается."""
+рабочая data/budget.sqlite не открывается.
+
+Все тесты бота идут без подставного контекста бюджета (марка no_budget_scope): бот обязан сам получить его
+из Hub.bot_ctx на каждый апдейт, иначе тест упадёт с NoBudgetContext — как упал бы сервер.
+"""
 from __future__ import annotations
 
 import shutil
 import sqlite3
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 
 from bot_support import NOW, Tg, core
-from budget import timeutil
+from budget import personal, scope, timeutil
 from budget.db import Database
+
+HERE = Path(__file__).resolve().parent
+
+
+def pytest_collection_modifyitems(items):
+    for item in items:
+        if Path(item.fspath).resolve().parent == HERE:
+            item.add_marker("no_budget_scope")
+
 
 @pytest.fixture(autouse=True)
 def frozen_clock():
@@ -38,7 +52,11 @@ def seed_path(tmp_path_factory):
     path = tmp_path_factory.mktemp("botseed") / "budget.sqlite"
     database = Database(path)
     database.init()
-    core.load_seed(database)
+    # эталонная база — «бюджет владельца»: загрузка читает его personal.json («как называю в тексте»)
+    loading = scope.BudgetCtx(budget_id=0, public_id="btestownerbudg", name="тест", role="system", db=database,
+                              folder=path.parent, personal_file=personal.legacy_path())
+    with scope.use(loading):
+        core.load_seed(database)
     yield path
     shutil.rmtree(path.parent, ignore_errors=True)
 

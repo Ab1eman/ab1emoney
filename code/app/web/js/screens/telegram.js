@@ -8,6 +8,7 @@ import { S, accounts, loadMeta } from "../store.js";
 import { apiGet, apiDirect, isMock, invalidate } from "../api.js";
 import { topbar } from "./common.js";
 import { tg } from "../tg.js";
+import { accountsOn, isAdmin } from "../accounts.js";
 
 const WD = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"];
 const STATUS = {
@@ -67,11 +68,15 @@ export async function mount(el, params, ctx) {
       </div>
 
       <div class="sec-title"><span>Кому бот отвечает</span></div>
-      <div class="card">
+      ${accountsOn() ? html`<div class="card">
+        <div class="chips wrap">${(t.allowed_user_ids || []).map(id => chip(String(id), { cls: "on" }))}</div>
+        <p class="field-hint" style="margin:8px 0 0">Бот отвечает людям из «Доступа» (у кого есть вход через Телеграм). Добавить человека — пригласить его в «Доступе».</p>
+        ${isAdmin() ? html`<a class="btn btn-soft btn-block" href="#/access" style="margin-top:8px">${ico("shield", { size: 18 })} Открыть «Доступ»</a>` : ""}
+      </div>` : html`<div class="card">
         <div class="chips wrap">${(t.allowed_user_ids || []).map(id => chip(html`${id} ${ico("x", { size: 14 })}`, { act: "id-del", val: String(id), cls: "on" }))}
           ${chip(html`${ico("plus", { size: 14 })} добавить id`, { act: "id-add", cls: "dashed" })}</div>
         <p class="field-hint" style="margin:8px 0 0">Telegram id — число; узнать свой: написать боту @userinfobot. Остальным бот не отвечает.</p>
-      </div>
+      </div>`}
 
       <div class="sec-title"><span>Mini App</span></div>
       <div class="card">${t.miniapp_url ? html`

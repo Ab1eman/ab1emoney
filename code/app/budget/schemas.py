@@ -80,8 +80,144 @@ class HealthOut(Out):
 
 
 class MeOut(Out):
+    """GET /me (docs/accounts.md §2.5): кто вошёл и какие бюджеты ему видны. Переключатель бюджета — из budgets."""
     auth_mode: AuthMode
-    user: dict                       # {"name": str, "email": str|None, "tg_user_id": int|None}
+    user: dict                       # {"id", "name", "email": str|None, "tg_user_id": int|None, "is_admin": bool}
+    budgets: list["MeBudgetOut"] = []
+    current_budget: str | None = None   # public_id: X-Budget-Id или бюджет по умолчанию
+
+
+# ------------------------------------------------------------------ аккаунты (docs/accounts.md)
+BudgetPublicId = Annotated[str, Field(pattern=r"^b[a-z2-7]{12}$")]
+BudgetRole = Literal["owner", "viewer", "admin_view"]
+
+
+class MeBudgetOut(Out):
+    id: BudgetPublicId               # он же X-Budget-Id
+    name: str
+    role: BudgetRole
+    is_default: bool
+    status: Literal["ok", "migration_failed", "archived"] = "ok"
+
+
+MeOut.model_rebuild()
+
+
+class MePatch(In):
+    name: Annotated[str, Field(min_length=1, max_length=60)]
+
+
+class LinkOut(Out):
+    """POST /me/link: одноразовая ссылка привязать к себе второй способ входа. Показывается один раз."""
+    links: dict                      # {"telegram": "https://t.me/<бот>?start=inv_<токен>" | None, "web": "…/join/<токен>"}
+    expires_at: TS
+    shown_once: Literal[True] = True
+
+
+class JoinIn(In):
+    token: Annotated[str, Field(min_length=20, max_length=80)]
+
+
+class JoinPreviewOut(Out):
+    """GET /join/{token}: что даёт приглашение — до принятия. Недействительная ссылка → 404 entity=invite."""
+    label: str
+    kind: Literal["new_user", "viewer", "link"]
+    invited_by: str                  # имя пригласившего
+    grant_budget: str | None         # название бюджета, который откроется на просмотр
+    expires_at: TS
+
+
+class SetupIn(In):
+    code: Annotated[str, Field(min_length=6, max_length=20)]
+    name: Annotated[str, Field(min_length=1, max_length=60)] | None = None
+
+
+class BudgetPatch(In):
+    name: Annotated[str, Field(min_length=1, max_length=60)]
+
+
+class InviteIn(In):
+    """POST /access/invites. new_user — свой бюджет (+ просмотр grant_budget, если задан);
+    viewer — человек без своего бюджета, только просмотр grant_budget."""
+    label: Annotated[str, Field(min_length=1, max_length=60)]
+    kind: Literal["new_user", "viewer"] = "new_user"
+    grant_budget: BudgetPublicId | None = None
+    expires_days: Annotated[int, Field(ge=1, le=7)] = 3
+    bind: Literal["any", "tg", "email"] = "any"
+
+
+class InviteOut(Out):
+    id: int
+    label: str
+    kind: Literal["new_user", "viewer", "link"]
+    grant_budget: dict | None        # {"id": public_id, "name": str}
+    bind: Literal["any", "tg", "email"]
+    expires_at: TS
+    created_at: TS
+    links: dict | None = None        # только в ответе на создание: {"telegram": str|None, "web": str}
+    shown_once: bool = False
+
+
+class AccessUserOut(Out):
+    id: int
+    name: str
+    login: list[Literal["email", "tg"]]
+    email: str | None
+    tg_user_id: int | None
+    is_admin: bool
+    disabled: bool
+    last_seen_at: TS | None
+    created_at: TS
+    budget: dict | None              # свой бюджет {"id", "name"} или None (только смотрит чужие)
+
+
+class AccessViewerOut(Out):
+    membership_id: int
+    user: dict                       # {"id", "name"}
+    since: TS
+
+
+class AccessBudgetOut(Out):
+    id: BudgetPublicId
+    name: str
+    status: Literal["ok", "migration_failed", "archived"]
+    owner: dict | None               # {"id", "name"}
+    viewers: list[AccessViewerOut]
+    created_at: TS
+
+
+class AccessOut(Out):
+    """GET /access — «Настройки → Доступ» (только админ, §4)."""
+    users: list[AccessUserOut]
+    budgets: list[AccessBudgetOut]
+    invites: list[InviteOut]
+
+
+class MembershipIn(In):
+    budget: BudgetPublicId
+    user_id: int
+
+
+class MembershipOut(Out):
+    membership_id: int
+    budget: BudgetPublicId
+    user_id: int
+    role: Literal["viewer"]
+
+
+class AccessUserPatch(In):
+    disabled: bool | None = None
+    name: Annotated[str, Field(min_length=1, max_length=60)] | None = None
+
+
+class AccessAuditOut(Out):
+    id: int
+    ts: TS
+    user: dict | None                # {"id", "name"}; None — система / перенос
+    channel: Literal["web", "miniapp", "bot", "migration", "system"]
+    action: str
+    target: str | None
+    details: dict | None
 
 
 class PinIn(In):

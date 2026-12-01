@@ -15,6 +15,8 @@ from aiogram.client.session.base import BaseSession
 from aiogram.methods import AnswerCallbackQuery, EditMessageText, SendMessage, TelegramMethod
 from aiogram.types import CallbackQuery, Chat, Message, Update, User
 
+from budget.access import users
+from budget.api.app import build_hub
 from budget.bot.main import build_dispatcher
 
 CORE = Path(__file__).resolve().parents[1] / "core" / "conftest.py"
@@ -52,25 +54,42 @@ class FakeSession(BaseSession):
         yield b""
 
 
+def hub_for(db):
+    """Ядро аккаунтов над одной тестовой базой: она — бюджет №1, его владелец и админ — OWNER."""
+    hub = build_hub(core.make_config(db.path.parent, admin_tg_id=OWNER), db)
+    with hub.core.write() as conn:
+        admin = users.first_admin(conn)
+        if admin.tg_user_id is None:
+            users.link(conn, admin.id, tg_user_id=OWNER)
+    return hub
+
+
 class Tg:
     """Телеграм «с той стороны»: прислать текст или нажать кнопку и посмотреть, что ответил бот."""
 
-    def __init__(self, db, allowed=frozenset({OWNER}), webapp: str = "") -> None:
+    def __init__(self, db, webapp: str = "", hub=None) -> None:
+        self.hub = hub or hub_for(db)
         self.session = FakeSession()
         self.bot = Bot(token=FAKE_TOKEN, session=self.session)
-        self.dp = build_dispatcher(db, allowed, webapp)
+        self.dp = build_dispatcher(self.hub, webapp)
         self.ids = count(1)
+
+    @property
+    def pid(self) -> str:
+        """public_id бюджета владельца — для кнопок, собранных вручную."""
+        return self.hub.bot_ctx(OWNER).public_id
 
     def _feed(self, update: Update) -> list[TelegramMethod]:
         start = len(self.session.calls)
         asyncio.run(self.dp.feed_update(self.bot, update))
         return self.session.calls[start:]
 
-    def send(self, text: str, user: int = OWNER, chat_type: str = "private") -> list[TelegramMethod]:
+    def send(self, text: str, user: int = OWNER, chat_type: str = "private",
+             name: str = "T") -> list[TelegramMethod]:
         n = next(self.ids)
         chat_id = user if chat_type == "private" else -100500
         message = Message(message_id=n, date=datetime.now(timezone.utc), chat=Chat(id=chat_id, type=chat_type),
-                          from_user=User(id=user, is_bot=False, first_name="T"), text=text)
+                          from_user=User(id=user, is_bot=False, first_name=name), text=text)
         return self._feed(Update(update_id=n, message=message))
 
     def press(self, data: str, message_id: int, user: int = OWNER) -> list[TelegramMethod]:

@@ -21,7 +21,7 @@ from budget.bot import main as bot_main
 from budget.config import load_config
 from budget.errors import ApiError, ErrorCode
 from budget.services import secret_store
-from corelib import make_config
+from corelib import budget_db, make_config
 
 API = "/api/v1"
 TOKEN = "111111111:" + "A" * 35          # по виду как настоящий, но выдуманный
@@ -91,6 +91,14 @@ def put_token(client, token=TOKEN, status=200, **kw):
     return send(client, "PUT", "/settings/telegram/token", {"token": token}, status, **kw)
 
 
+def add_user(client, tg_user_id: int, admin: bool = False) -> int:
+    """Кого пускать, решает core.users (accounts.md §2.1) — список id больше не настройка Телеграма."""
+    from budget.access import users
+
+    with client.app.state.access.core.write() as conn:
+        return users.create(conn, name=f"Тест {tg_user_id}", tg_user_id=tg_user_id, is_admin=admin)
+
+
 def settle(check, timeout=3.0):
     end = time.time() + timeout
     while time.time() < end:
@@ -122,7 +130,7 @@ def test_saved_token_starts_the_bot_and_is_never_returned(client, fake_bot, capl
             + client.get(API + "/settings").text
     for secret in (TOKEN, TOKEN.split(":")[1], TOKEN.split(":")[0]):
         assert secret not in everything and secret not in caplog.text
-    with client.app.state.db.read() as conn:
+    with budget_db(client).read() as conn:
         dump = "\n".join(conn.iterdump())
     assert TOKEN not in dump and TOKEN.split(":")[1] not in dump
 
@@ -198,14 +206,15 @@ def test_log_filter_hides_a_token_it_was_not_told_about():
 # ------------------------------------------------------------------ перезапуск бота
 def test_changes_restart_the_bot_one_at_a_time(client, fake_bot):
     put_token(client)
-    send(client, "PATCH", "/settings/telegram", {"allowed_user_ids": [42, 7, 42]})
+    add_user(client, 42)
+    add_user(client, 7)
     send(client, "PATCH", "/settings/telegram", {"miniapp_url": "https://example.org/budget/tg/"})
     data = put_token(client, OTHER)
     assert data["status"] == "running" and data["allowed_user_ids"] == [7, 42]
-    assert settle(lambda: len(fake_bot.starts()) == 4)
+    assert settle(lambda: len(fake_bot.starts()) == 3)
     assert fake_bot.starts()[-1][1:] == (OTHER, (7, 42), "https://example.org/budget/tg/")
     assert fake_bot.most == 1                                   # никогда двух сразу: иначе Telegram — Conflict
-    assert [e[0] for e in fake_bot.events] == ["start", "stop"] * 3 + ["start"]
+    assert [e[0] for e in fake_bot.events] == ["start", "stop"] * 2 + ["start"]
 
 
 def test_digest_does_not_restart_the_bot_and_is_the_same_setting(client, fake_bot):
@@ -269,9 +278,9 @@ def test_app_settings_override_env_and_survive_restart(db, tmp_path, fake_bot):
     with TestClient(build(db, tmp_path, **env)) as client:
         assert view(client)["allowed_user_ids"] == [1] and view(client)["status"] == "running"
         put_token(client)
-        send(client, "PATCH", "/settings/telegram", {"allowed_user_ids": [2]})
+        add_user(client, 2)
     with TestClient(build(db, tmp_path, **env)) as client:
-        assert view(client)["allowed_user_ids"] == [2]
+        assert view(client)["allowed_user_ids"] == [1, 2]
         assert client.app.state.config.tg_bot_token == TOKEN
         send(client, "DELETE", "/settings/telegram/token")
     with TestClient(build(db, tmp_path, **env)) as client:       # удалённое не воскресает из .env
@@ -301,7 +310,7 @@ def init_data(user_id: int, token: str) -> str:
 
 def test_mini_app_login_follows_the_new_token_and_ids(client):
     put_token(client)
-    send(client, "PATCH", "/settings/telegram", {"allowed_user_ids": [555]})
+    add_user(client, 555)
 
     def me(user, token):
         return client.get("/tg/api/v1/me", headers={"X-Telegram-Init-Data": init_data(user, token)}).status_code
@@ -313,15 +322,18 @@ def test_mini_app_login_follows_the_new_token_and_ids(client):
 
 def test_mini_app_cannot_change_the_token_or_who_is_allowed(client):
     put_token(client)
-    send(client, "PATCH", "/settings/telegram", {"allowed_user_ids": [555]})
+    add_user(client, 555, admin=True)
+    add_user(client, 556)
     inside = {"X-Telegram-Init-Data": init_data(555, TOKEN)}
     base = "/tg/api/v1/settings/telegram"
     assert client.get(base, headers=inside).status_code == 200
     assert client.put(base + "/token", json={"token": OTHER}, headers=inside).status_code == 403
     assert client.delete(base + "/token", headers=inside).status_code == 403
-    assert client.patch(base, json={"allowed_user_ids": [1]}, headers=inside).status_code == 403
+    assert client.patch(base, json={"allowed_user_ids": [1]}, headers=inside).status_code == 422
     assert client.patch(base, json={"enabled": True}, headers=inside).status_code == 200
-    assert view(client)["allowed_user_ids"] == [555] and client.app.state.config.tg_bot_token == TOKEN
+    not_admin = client.get(base, headers={"X-Telegram-Init-Data": init_data(556, TOKEN)})
+    assert not_admin.status_code == 403 and not_admin.json()["error"]["details"]["reason"] == "admin_only"
+    assert view(client)["allowed_user_ids"] == [555, 556] and client.app.state.config.tg_bot_token == TOKEN
 
 
 def test_foreign_site_cannot_set_the_token(client):

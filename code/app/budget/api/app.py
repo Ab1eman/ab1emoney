@@ -21,22 +21,25 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from budget import __version__, timeutil
-from budget.api import (routes_accounts, routes_files, routes_imports, routes_operations, routes_people,
-                        routes_places, routes_plan, routes_rates, routes_reports, routes_rules, routes_service,
-                        routes_share, routes_telegram)
+from budget import __version__, personal, scope, timeutil
+from budget.access import budgets, core, setup, telegram_settings, users
+from budget.access.hub import Hub
+from budget.access.policy import check_routes, policy
+from budget.api import (routes_access, routes_accounts, routes_files, routes_imports, routes_operations,
+                        routes_people, routes_places, routes_plan, routes_rates, routes_reports, routes_rules,
+                        routes_service, routes_share, routes_telegram)
 from budget.auth import TG_HEADER, Authenticator, Identity
 from budget.bot_supervisor import BotSupervisor
-from budget.config import Config, is_loopback, load_config
-from budget.db import Database
+from budget.config import Config, ConfigError, is_loopback, load_config
+from budget.db import Database, ReadOnlyDatabase
 from budget.errors import ERROR_STATUS, ApiError, ErrorCode
-from budget.services import (accounts, backup, bootstrap, categories, debts, idempotency, imports, rates, settings,
-                             telegram_settings)
+from budget.services import backup, debts, idempotency, imports, plan, rates, settings
 
 log = logging.getLogger("budget.api")
-SHARE_TOKEN_IN_PATH = re.compile(r"/s/[^/]{20,}")
-ROUTERS = (routes_service, routes_accounts, routes_operations, routes_people, routes_plan, routes_reports,
-           routes_rates, routes_rules, routes_imports, routes_files, routes_places, routes_telegram)
+# токены в адресах (ссылка должнику, приглашение) в журнал не попадают
+SECRET_IN_PATH = re.compile(r"/(s|join)/[^/]{20,}")
+ROUTERS = (routes_service, routes_access, routes_accounts, routes_operations, routes_people, routes_plan,
+           routes_reports, routes_rates, routes_rules, routes_imports, routes_files, routes_places, routes_telegram)
 OPEN_PATHS = ("/health", "/auth/pin")
 UNSAFE_METHODS = ("POST", "PUT", "PATCH", "DELETE")
 MAX_BODY = imports.MAX_FILE_BYTES + 1024 * 1024
@@ -67,7 +70,7 @@ def log_rejected(method: str, path: str, status: int, code: str, details: dict |
     details = details or {}
     fields = details.get("fields")
     extra = f" поля: {', '.join(sorted(fields))}" if isinstance(fields, dict) else ""
-    path = SHARE_TOKEN_IN_PATH.sub("/s/***", path)      # токен ссылки должнику в журнал не попадает
+    path = SECRET_IN_PATH.sub(lambda m: f"/{m.group(1)}/***", path)   # токены ссылок в журнал не попадают
     log.warning("отклонено: %s %s → %s %s%s", method, path, status, code, extra)
 
 
@@ -101,31 +104,43 @@ def browser_guard(request: Request, config: Config) -> str | None:
 
 
 def _maintenance(app: FastAPI) -> None:
-    """Раз в день: просроченные обещания, старые ключи идемпотентности; после 9:00 — курс НБКР."""
+    """Раз в день по всем бюджетам (accounts.md §3.7): просроченные обещания, старые ключи идемпотентности;
+    после 9:00 — курс НБКР. Ошибка в одном бюджете не останавливает остальные (в журнал — public_id и вид ошибки)."""
     now = timeutil.now()
     state = app.state
     today = now.date().isoformat()
     if state.maintenance_day != today:
         state.maintenance_day = today
-        try:
-            with state.db.write() as conn:
-                debts.mark_broken(conn)
-                idempotency.purge(conn)
-        except Exception:  # noqa: BLE001
-            log.exception("ежедневное обслуживание не прошло")
-    if state.config.nbkr_auto and _rate_due(state, now, today):
-
-        def fetch() -> None:
+        for ctx in state.access.each_budget():
             try:
-                rates.refresh(state.db, state.config.nbkr_url, state.fetch_rate)
-            except Exception as exc:  # noqa: BLE001 — нет сети: действует последний курс
-                log.warning("курс НБКР не обновлён: %s", type(exc).__name__)
+                with scope.use(ctx), ctx.db.write() as conn:
+                    debts.mark_broken(conn)
+                    idempotency.purge(conn)
+                    # ожидания из планов доходов на текущий месяц: viewer их сам не создаст (§3.1)
+                    plan.create_plan_incomes(conn, [timeutil.current_month()])
+            except Exception as exc:  # noqa: BLE001
+                log.error("ежедневное обслуживание бюджета %s не прошло: %s", ctx.public_id, type(exc).__name__)
+    if state.config.nbkr_auto and _rate_due(state, now, today):
+        threading.Thread(target=refresh_rates_everywhere, args=(state,), daemon=True).start()
 
-        threading.Thread(target=fetch, daemon=True).start()
+
+def refresh_rates_everywhere(state) -> None:
+    """Курс НБКР один раз из сети → в каждый рабочий бюджет (ручной курс у каждого свой, §1.5)."""
+    try:
+        on, value = (state.fetch_rate or rates.fetch_nbkr)(state.config.nbkr_url)
+    except Exception as exc:  # noqa: BLE001 — нет сети: действует последний курс
+        log.warning("курс НБКР не обновлён: %s", type(exc).__name__)
+        return
+    for ctx in state.access.each_budget():
+        try:
+            with scope.use(ctx), ctx.db.write() as conn:
+                rates.save_nbkr(conn, on, value)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("курс не записан в бюджет %s: %s", ctx.public_id, type(exc).__name__)
 
 
 def _rate_due(state, now, today: str) -> bool:
-    """Раз в день после 9:00; а пока в базе нет ни одного курса НБКР — сразу, не дожидаясь утра."""
+    """Раз в день после 9:00; а пока хоть в одном бюджете нет ни одного курса НБКР — сразу, не дожидаясь утра."""
     if now.hour >= 9 and state.rate_day != today:
         state.rate_day = today
         state.rate_checked = True
@@ -133,20 +148,30 @@ def _rate_due(state, now, today: str) -> bool:
     if state.rate_checked:
         return False
     state.rate_checked = True
-    with state.db.read() as conn:
-        return not conn.execute("SELECT 1 FROM rates WHERE source='nbkr' LIMIT 1").fetchone()
+    for ctx in state.access.each_budget():
+        with ctx.db.read() as conn:
+            if not conn.execute("SELECT 1 FROM rates WHERE source='nbkr' LIMIT 1").fetchone():
+                return True
+    return False
+
+
+def autobackup_everywhere(state) -> None:
+    """При старте: копия каждого бюджета, если его последней копии больше суток (в папке бюджета)."""
+    for ctx in state.access.each_budget():
+        try:
+            with scope.use(ctx):
+                with ctx.db.read() as conn:
+                    keep = settings.get(conn, "backup_keep")
+                backup.auto_if_stale(ctx.db, ctx.folder, keep)
+        except Exception as exc:  # noqa: BLE001 — без копии сервер всё равно должен подняться
+            log.error("автокопия бюджета %s не получилась: %s", ctx.public_id, type(exc).__name__)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     config: Config = app.state.config
     if config.autobackup:
-        try:
-            with app.state.db.read() as conn:
-                keep = settings.get(conn, "backup_keep")
-            await run_in_threadpool(backup.auto_if_stale, app.state.db, config.data_dir, keep)
-        except Exception:  # noqa: BLE001 — без копии сервер всё равно должен подняться
-            log.exception("автокопия не получилась")
+        await run_in_threadpool(autobackup_everywhere, app.state)
     app.state.bot.start()
     try:
         yield
@@ -154,23 +179,63 @@ async def lifespan(app: FastAPI):
         await app.state.bot.stop()
 
 
+def _adopt_single_db(hub: Hub, db: Database) -> None:
+    """create_app(db=…): готовый файл — бюджет №1 админа (тесты и прежние вызовы с одной базой).
+
+    Админ — из BUDGET_ADMIN_EMAIL / BUDGET_ADMIN_TG_ID (или единственного TG_ALLOWED_USER_IDS), как при переносе.
+    personal.json этого бюджета — прежний общий файл (personal.legacy_path()), как у владельца после переноса.
+    """
+    config = hub.config
+    with hub.core.write() as conn:
+        public_id = core.get_setting(conn, "pinned_budget")
+        if public_id is None:
+            admin = users.first_admin(conn)
+            if admin is None:
+                ids = sorted(config.tg_allowed_user_ids)
+                tg = config.admin_tg_id or (ids[0] if len(ids) == 1 else None)
+                admin_id = users.create(conn, name="Владелец", email=config.admin_email or None, tg_user_id=tg,
+                                        is_admin=True)
+            else:
+                admin_id = admin.id
+            budget = budgets.create_row(conn, budgets.DEFAULT_NAME, admin_id, admin_id, "system")
+            public_id = budget.public_id
+            core.put_setting(conn, "pinned_budget", public_id)
+    hub.registry.pin(public_id, db, db.path.parent, personal.legacy_path())
+
+
+def build_hub(config: Config, db: Database | None = None) -> Hub:
+    """core.sqlite + все бюджеты: миграции, умолчания. Без молчаливой автомиграции старой базы на проде (§6.1)."""
+    hub = Hub(config)
+    if db is None and config.legacy_db_path.is_file() and not hub.core.path.is_file():
+        raise ConfigError(f"Найдена база до аккаунтов ({config.legacy_db_path.name}), а core.sqlite нет. "
+                          "Перенеси её: python -m budget accounts migrate")
+    hub.core.init()
+    if db is not None:
+        _adopt_single_db(hub, db)
+    else:
+        code = setup.ensure_admin(hub)
+        if code:
+            log.warning("ПЕРВЫЙ ЗАПУСК: админа ещё нет. Код первого запуска: %s — введи его в приложении "
+                        "или отправь боту /start setup_%s", code, code)
+    with hub.core.read() as conn:
+        items = budgets.all_budgets(conn, "ok")
+    for budget in items:
+        hub.init_budget(budget)
+    return hub
+
+
 def create_app(config: Config | None = None, *, db: Database | None = None,
                authenticator: Authenticator | None = None, fetch_rate=None) -> FastAPI:
     config = config or load_config()
     config.check_safety()
     config.data_dir.mkdir(parents=True, exist_ok=True)
-    db = db or Database(config.db_path)
-    db.init()
-    bootstrap.ensure_defaults(db)                 # только на совсем пустой базе
-    with db.write() as conn:                      # «как называю в тексте» из прежней версии — один раз
-        accounts.seed_text_aliases(conn)
-        categories.seed_icons(conn)
-    telegram_settings.apply(config, db)           # заданное в приложении главнее .env
+    hub = build_hub(config, db)
+    telegram_settings.apply(config, hub.core)     # заданное в приложении главнее .env
 
     app = FastAPI(title="Ab1emoney", version=__version__, docs_url=None, redoc_url=None, openapi_url=None,
                   lifespan=lifespan)
     app.state.config = config
-    app.state.db = db
+    app.state.access = hub                        # глобальной базы нет: данные — только через BudgetCtx (§3.1)
     app.state.auth = authenticator or Authenticator(config)
     app.state.fetch_rate = fetch_rate
     app.state.maintenance_day = None
@@ -192,6 +257,14 @@ def create_app(config: Config | None = None, *, db: Database | None = None,
         response = error_response(exc.code, exc.message, exc.details)
         log_rejected(request.method, request.url.path, response.status_code, exc.code.value, exc.details)
         return response
+
+    @app.exception_handler(ReadOnlyDatabase)
+    async def on_read_only(request: Request, exc: ReadOnlyDatabase):
+        # страховка под политикой: запись через соединение только на чтение (viewer, просмотр админом)
+        ctx = getattr(request.state, "ctx", None)
+        details = {"reason": "read_only", "budget": getattr(ctx, "public_id", None)}
+        log_rejected(request.method, request.url.path, 403, ErrorCode.FORBIDDEN.value)
+        return error_response(ErrorCode.FORBIDDEN, "Это чужой бюджет — тут только просмотр.", details)
 
     @app.exception_handler(RequestValidationError)
     async def on_validation(request: Request, exc: RequestValidationError):
@@ -264,6 +337,11 @@ def create_app(config: Config | None = None, *, db: Database | None = None,
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         if is_api:
             response.headers.setdefault("Cache-Control", "no-store")
+            ctx = getattr(request.state, "ctx", None)
+            if ctx is not None:
+                response.headers["X-Budget-Id"] = ctx.public_id     # чей ответ — ключ кэша клиента (§3.6)
+                if ctx.readonly:
+                    response.headers["X-Budget-Cache"] = "no"       # чужой бюджет на устройстве не кэшируется
         else:
             response.headers.setdefault("Cache-Control", "no-cache")
             if not miniapp:       # Telegram Web открывает Mini App во фрейме
@@ -275,12 +353,13 @@ def create_app(config: Config | None = None, *, db: Database | None = None,
         app.include_router(module.router, prefix=api_prefix)
         app.include_router(module.router, prefix=tg_api_prefix)
 
-    @app.api_route(api_prefix + "/{rest:path}", methods=["GET", *UNSAFE_METHODS])
-    @app.api_route(tg_api_prefix + "/{rest:path}", methods=["GET", *UNSAFE_METHODS])
+    @app.api_route(api_prefix + "/{rest:path}", methods=["GET", *UNSAFE_METHODS], dependencies=[policy("open")])
+    @app.api_route(tg_api_prefix + "/{rest:path}", methods=["GET", *UNSAFE_METHODS], dependencies=[policy("open")])
     async def unknown_api(request: Request, rest: str):
         log_rejected(request.method, request.url.path, 404, ErrorCode.NOT_FOUND.value)
         return error_response(ErrorCode.NOT_FOUND, "Нет такого адреса API.", {"entity": "route", "id": rest})
 
+    check_routes(app, (api_prefix, tg_api_prefix))     # маршрут без политики — сервер не стартует (§3.2)
     _mount_web(app, config, tg)
     return app
 
@@ -298,6 +377,9 @@ def _mount_web(app: FastAPI, config: Config, tg: str) -> None:
 
         return index
 
+    # страница приглашения {BASE}/join/<токен> (accounts.md §2.3): то же приложение, оно само читает адрес.
+    # На сервере — за Access, как вся статика (почту приглашённого подтверждает Access)
+    app.get(f"{config.base_path}/join/{{token}}")(index_for(config.base_path))
     for prefix in (tg, config.base_path):
         app.get(f"{prefix}/")(index_for(prefix))
         app.get(f"{prefix}/index.html")(index_for(prefix))

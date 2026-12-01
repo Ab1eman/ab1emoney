@@ -25,10 +25,12 @@ def _fetch_certs(url: str) -> dict:
 
 
 class Verifier:
-    def __init__(self, team_domain: str, aud: str, fetch=_fetch_certs, clock=time.monotonic) -> None:
+    def __init__(self, team_domain: str, aud: str | tuple[str, ...] | list[str], fetch=_fetch_certs,
+                 clock=time.monotonic) -> None:
         self.issuer = f"https://{team_domain}"
         self.certs_url = f"{self.issuer}/cdn-cgi/access/certs"
-        self.aud = aud
+        # несколько AUD — на время переключения на отдельное Access-приложение /budget (accounts.md §2.2)
+        self.aud = [a for a in ([aud] if isinstance(aud, str) else list(aud)) if a]
         self.fetch = fetch
         self.clock = clock
         self.keys: dict[str, object] = {}

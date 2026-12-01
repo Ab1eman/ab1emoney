@@ -3,6 +3,7 @@
 import { html, raw, render, ico, amt, catIco, avatar, chip, toggle, badge, openSheet, toast, on, $, row, empty, promptSheet } from "../ui.js";
 import { money, fmtNum, fmtRate, parseAmount, toInput, todayStr, nowTs, addMonths, thisMonth, fmtTime, shortName } from "../format.js";
 import { savingsAccount, freeAccount } from "../store.js";
+import { readOnly, budgetName } from "../accounts.js";
 import { S, hasFeature, accounts, accShort, createOp, useTemplate, undoCreate, feeFor, last, setLast, bumpCat, catByCode, allPeople, applyOps, onChange, incomeGroup, incomeGroups, liveCat, expenseGroups } from "../store.js";
 import { apiGet, apiPost, isMock } from "../api.js";
 import { localParse } from "../quickparse.js";
@@ -34,6 +35,12 @@ async function loadFreq() {
 
 export async function mount(el, params, ctx) {
   const panel = !!ctx.panel;
+  // бюджет «только просмотр» (чужой / просмотр админа): записи нет — объясняем и даём сменить бюджет
+  if (readOnly()) {
+    render(el, html`${panel ? "" : topbar({ title: "Ввод" })}<div class="screen">
+      <div class="card">${empty({ emoji: "🔒", title: "Здесь только просмотр", text: `Это бюджет «${budgetName()}». Записывать траты можно в своём бюджете.`, action: html`<button class="btn btn-primary" data-budget-switch>Сменить бюджет</button>` })}</div></div>`);
+    return () => {};
+  }
   const st = {
     type: params.type || last("qtype", "expense"), text: "", cat: null, person: null, acc: null, to: null,
     comment: "", merchant: null, date: null, time: null, one_off: false, feeOff: false, feeToDebt: null, mode: "keys",
@@ -128,9 +135,9 @@ export async function mount(el, params, ctx) {
   function gridTransfer() {
     const a = S.acc.get(st.acc), b = S.acc.get(st.to);
     return html`<div class="xfer">
-      <button class="pick" data-act="acc-from"><span class="acc-ico">${accIcon(a?.kind)}</span><span class="pick-main"><small>Откуда</small>${a?.name || "—"}</span></button>
+      <button class="pick" data-act="acc-from"><span class="acc-ico">${accIcon(a?.kind)}</span><span class="pick-main"><small>Откуда</small><span class="pick-name">${a?.name || "—"}</span></span></button>
       <button class="xfer-swap icon-btn" data-act="swap" aria-label="Поменять">${ico("swap")}</button>
-      <button class="pick" data-act="acc-to"><span class="acc-ico">${accIcon(b?.kind)}</span><span class="pick-main"><small>${st.type === "saving" ? "Куда отложить" : "Куда"}</small>${b?.name || "выбрать"}</span></button>
+      <button class="pick" data-act="acc-to"><span class="acc-ico">${accIcon(b?.kind)}</span><span class="pick-main"><small>${st.type === "saving" ? "Куда отложить" : "Куда"}</small><span class="pick-name">${b?.name || "выбрать"}</span></span></button>
     </div>${st.type === "saving" ? html`<p class="field-hint" style="margin:0">Отложенное${savingsAccount() ? ` лежит на «${savingsAccount().name}»` : ""} — оно уменьшит «можно тратить».</p>` : ""}`;
   }
 

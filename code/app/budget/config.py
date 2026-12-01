@@ -63,7 +63,10 @@ class Config:
     lan_pin: str = ""
     secret_key: str = ""
     cf_team_domain: str = ""
-    cf_aud: str = ""
+    cf_aud: str = ""                     # один AUD или несколько через запятую (переключение Access-приложения)
+    cf_service_token_ids: frozenset[str] = frozenset()   # сервисные токены Access, которые считаются админом
+    admin_email: str = ""                # BUDGET_ADMIN_EMAIL / BUDGET_ADMIN_TG_ID — первый админ без кода (§7)
+    admin_tg_id: int | None = None
     tg_bot_token: str = ""
     tg_bot_enabled: bool = False
     tg_bot_forced_off: bool = False      # TG_BOT_ENABLED=0 в окружении: бот не запустится, что бы ни стояло в приложении
@@ -83,24 +86,22 @@ class Config:
         return f"Config({shown})"
 
     @property
-    def db_path(self) -> Path:
+    def cf_auds(self) -> tuple[str, ...]:
+        return tuple(a.strip() for a in self.cf_aud.split(",") if a.strip())
+
+    @property
+    def legacy_db_path(self) -> Path:
+        """База до аккаунтов (один файл на сервер). Новый код её не открывает — только `accounts migrate`."""
         return self.data_dir / "budget.sqlite"
 
     @property
-    def photos_dir(self) -> Path:
-        return self.data_dir / "photos"
+    def core_path(self) -> Path:
+        return self.data_dir / "core.sqlite"
 
     @property
     def backups_dir(self) -> Path:
+        """Копии уровня сервера (core.sqlite). Копии бюджета — в его папке (BudgetCtx.folder / backups)."""
         return self.data_dir / "backups"
-
-    @property
-    def exports_dir(self) -> Path:
-        return self.data_dir / "exports"
-
-    @property
-    def imports_dir(self) -> Path:
-        return self.data_dir / "imports"
 
     def check_safety(self) -> None:
         """Правила §3: иначе процесс не стартует."""
@@ -113,7 +114,7 @@ class Config:
                 raise ConfigError("lan_pin: BUDGET_LAN_PIN — от 6 до 12 цифр")
             if len(self.secret_key) < 32:
                 raise ConfigError("lan_pin: BUDGET_SECRET_KEY — случайная строка не короче 32 символов")
-        if self.auth_mode == "cf_access" and not (self.cf_team_domain and self.cf_aud):
+        if self.auth_mode == "cf_access" and not (self.cf_team_domain and self.cf_auds):
             raise ConfigError("cf_access: нужны CF_ACCESS_TEAM_DOMAIN и CF_ACCESS_AUD")
 
 
@@ -168,6 +169,9 @@ def load_config(env: dict[str, str] | None = None, env_file: Path | None = None)
         secret_key=get("BUDGET_SECRET_KEY"),
         cf_team_domain=get("CF_ACCESS_TEAM_DOMAIN").removeprefix("https://").strip("/"),
         cf_aud=get("CF_ACCESS_AUD"),
+        cf_service_token_ids=frozenset(x.strip() for x in get("CF_SERVICE_TOKEN_IDS").split(",") if x.strip()),
+        admin_email=get("BUDGET_ADMIN_EMAIL").lower(),
+        admin_tg_id=int(get("BUDGET_ADMIN_TG_ID")) if get("BUDGET_ADMIN_TG_ID").isdigit() else None,
         tg_bot_token=get("TG_BOT_TOKEN"),
         tg_bot_enabled=_bool(get("TG_BOT_ENABLED", "0")),
         tg_bot_forced_off=bool(get("TG_BOT_ENABLED")) and not _bool(get("TG_BOT_ENABLED")),

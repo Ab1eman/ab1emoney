@@ -1,7 +1,7 @@
 """Выдуманные данные для тестов разметки: счета, люди, строки выписки, контекст."""
 from __future__ import annotations
 
-from budget import personal
+from budget import personal, scope
 from budget.importer import codes as C
 from budget.importer.base import (AccountRef, DebtEventRef, ExpectedIncomeRef, ImportContext, OpRef, PersonRef,
                                   RuleRef, StatementRow)
@@ -13,17 +13,18 @@ DEBIT = AccountRef(2, "simbank_debit", "debit_card", "KGS", 0)
 MBANK = AccountRef(3, "mbank", "bank", "KGS", 0)
 ACCOUNTS = [CREDIT, DEBIT, MBANK]
 
-# свои источники дохода берём из personal.json, если он есть (локальные тесты), — в коде их нет
-CODES = sorted(set(C.BY_NAME.values()) | {"income.family", "income.other"}
-               | set(personal.get("category_names") or {}))
+# personal.json свой у бюджета (accounts.md §1.6): здесь — файл владельца, как у бюджета №1 после переноса
+with scope.use(scope.BudgetCtx(budget_id=0, public_id="", name="тест", role="system", db=None,
+                               folder=personal.legacy_path().parent, personal_file=personal.legacy_path())):
+    # свои источники дохода берём из personal.json, если он есть (локальные тесты), — в коде их нет
+    CODES = sorted(set(C.by_name().values()) | {"income.family", "income.other"}
+                   | set(personal.get("category_names") or {}))
+    # имя родителя, на которое срабатывает правило «Семья» из personal.json (вне git); без файла — выдуманное
+    MOM_NAME = personal.get("test_parent_name") or "Мама Тестова"
 CATEGORY_IDS = {code: n for n, code in enumerate(CODES, 1)}
 
 IVAN, PETR, MOM = 1, 2, 3
 ANON = ["ElQR", "CASH IN", "Demir Bank"]
-
-
-# имя родителя, на которое срабатывает правило «Семья» из personal.json (вне git); без файла — выдуманное
-MOM_NAME = personal.get("test_parent_name") or "Мама Тестова"
 
 
 def person(pid, name, aliases, owed=0):

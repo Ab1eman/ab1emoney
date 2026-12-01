@@ -66,7 +66,7 @@ def test_miniapp_access(db, tmp_path):
         assert client.get("/tg/api/v1/me").json()["error"]["code"] == "auth_required"
         assert client.get("/tg/api/v1/health").status_code == 200
         stranger = client.get(API + "/me", headers={"X-Telegram-Init-Data": init_data(user_id=7)})
-        assert stranger.status_code == 403 and stranger.json()["error"]["details"]["tg_user_id"] == 7
+        assert stranger.status_code == 403 and stranger.json()["error"]["details"] == {"reason": "not_invited"}
         forged = client.get(API + "/me", headers={"X-Telegram-Init-Data": "user=%7B%7D&hash=00"})
         assert forged.status_code == 401
 
@@ -209,7 +209,8 @@ def token(private, **claims):
 
 def test_cf_access(db, tmp_path, keys):
     private, certs = keys
-    config = make_config(tmp_path, auth_mode="cf_access", cf_team_domain="team.example.test", cf_aud="test-aud")
+    config = make_config(tmp_path, auth_mode="cf_access", cf_team_domain="team.example.test", cf_aud="test-aud",
+                         admin_email="owner@example.test")
     verifier = cf_access.Verifier("team.example.test", "test-aud", fetch=lambda url: certs)
     app = create_app(config, db=db, authenticator=Authenticator(config, verifier))
     with TestClient(app, base_url="https://hub.example.test") as client:

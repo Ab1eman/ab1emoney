@@ -3,15 +3,18 @@
 import { html, raw, render, ico, row, toggle, chip, badge, seg, on, $, toast, openSheet, promptSheet, confirmSheet, empty } from "../ui.js";
 import { fmtRate, money, fmtNum, fmtDate, parseAmount, toInput, todayStr, thisMonth, addMonths, fmtMonth } from "../format.js";
 import { S, hasFeature, accounts, accShort, entityPatch, entityValue, loadMeta, clearOverlay } from "../store.js";
-import { apiGet, apiSend, apiDirect, isMock, fileUrl, resetMockState, invalidate, mockServerLog, queueItems } from "../api.js";
+import { apiGet, apiSend, apiDirect, authHeaders, isMock, fileUrl, resetMockState, invalidate, mockServerLog, queueItems } from "../api.js";
 import { topbar, accIcon } from "./common.js";
 import { tg } from "../tg.js";
 import { applyThemePref, swInfo, applyUpdate } from "../app.js";
 import { BUILD } from "../version.js";
+import { accountsOn, isAdmin, readOnly, switcherRow } from "../accounts.js";
 
 export async function mount(el, params, ctx) {
   let backups = null, swLine = null;
-  apiGet("backups").then(b => { backups = b.items; draw(); }).catch(() => { backups = []; draw(); });
+  // бюджет «только просмотр»: настроек бюджета, Excel, копий, Телеграма нет (ядро ответит 403 owner_only/admin_only)
+  const own = !readOnly(), admin = !accountsOn() || isAdmin();
+  if (own) apiGet("backups").then(b => { backups = b.items; draw(); }).catch(() => { backups = []; draw(); });
   const set = () => ({ ...S.meta.settings, ...Object.fromEntries(Object.keys(S.meta.settings).map(k => [k, entityValue("settings", 1, k, S.meta.settings[k])])) });
   function view() {
     const s = set();
@@ -24,6 +27,14 @@ export async function mount(el, params, ctx) {
       ${seg("month_open", [{ value: "current", label: "Текущий" }, { value: "last_full", label: "Последний полный" }], localStorage.getItem("month_open") === "last_full" ? "last_full" : "current")}
       <p class="field-hint" style="padding:0 4px;margin-top:-4px">Выбранный вручную месяц сохраняется, пока вы не откроете вкладку заново.</p>
 
+      ${accountsOn() ? html`<div class="sec-title"><span>Аккаунт</span></div>
+      <div class="card list">
+        ${row({ lead: html`<span class="more-ico">${ico("user", { size: 20 })}</span>`, title: S.me.user?.name || "Моё имя", sub: "как тебя видят в «Доступе» и журнале", act: "me-name", chevron: true })}
+        ${switcherRow()}
+        ${isAdmin() ? row({ lead: html`<span class="more-ico">${ico("shield", { size: 20 })}</span>`, title: "Доступ", sub: "люди, кто что видит, приглашения, журнал", act: "access", chevron: true }) : ""}
+        ${row({ lead: html`<span class="more-ico">${ico("monitor", { size: 20 })}</span>`, title: "Вход с другого устройства", sub: "одноразовая ссылка: Телеграм или браузер на компьютере", act: "me-link", chevron: true })}
+      </div>` : ""}
+      ${own ? html`
       <div class="sec-title"><span>Курс доллара</span></div>
       <div class="card list">${row({ lead: html`<span class="more-ico">${ico("coins", { size: 20 })}</span>`, title: `$1 = ${fmtRate(r.rate_e4)}`, sub: r.source === "manual" ? `ручной с ${fmtDate(r.date)} · перекрывает НБКР` : r.source === "nbkr" ? `НБКР на ${fmtDate(r.date)}` : "по умолчанию", act: "rate", chevron: true })}</div>
 
@@ -43,26 +54,26 @@ export async function mount(el, params, ctx) {
         <button class="pick" data-act="avg" style="margin-top:6px"><span class="pick-main"><small>Средние траты — окно</small>${s.avg_window_months} полных месяца</span>${ico("chevR", { size: 18 })}</button>
         <button class="pick" data-act="thr" style="margin-top:8px"><span class="pick-main"><small>Крупная разовая трата — не в средние, от</small>${money(s.avg_one_off_threshold, { round: true })}</span>${ico("chevR", { size: 18 })}</button>
         <button class="pick" data-act="overdue" style="margin-top:8px"><span class="pick-main"><small>Долг без обещания — «просрочен» через</small>${s.overdue_days} дней</span>${ico("chevR", { size: 18 })}</button>
-      </div>
-
+      </div>` : ""}
+      ${own && admin ? html`
       <div class="sec-title"><span>Телеграм</span></div>
       <div class="card list">${row({ lead: html`<span class="more-ico">${ico("bot", { size: 20 })}</span>`, title: "Бот и Mini App", sub: "токен, кому отвечает, ссылка Mini App, сводка", href: "", act: "telegram", chevron: true })}</div>
       ${hasFeature("tg_settings") ? "" : html`<div class="card">
         ${toggle("digest_enabled", s.digest?.enabled, { label: "Присылать сводку", sub: "траты, «на руках», ближайшие события" })}
         <div class="chips" style="margin-top:8px">${chip("каждый день в 21:00", { on: s.digest?.period === "daily", act: "digest", val: "daily" })}${chip("по воскресеньям в 21:00", { on: s.digest?.period === "weekly", act: "digest", val: "weekly" })}</div>
-      </div>`}
-
+      </div>`}` : ""}
+      ${own ? html`
       <div class="sec-title"><span>Excel и копии</span></div>
       <div class="card list">
         ${row({ lead: html`<span class="more-ico" style="background:rgba(33,115,70,.13);color:#217346">${ico("excel")}</span>`, title: "Скачать Excel", sub: "книга того же вида, что «Долговая яма» · будет в волне 3", side: badge("скоро", "accent"), act: "excel" })}
         ${row({ lead: html`<span class="more-ico">${ico("archive")}</span>`, title: "Сделать резервную копию", sub: "база + фото, zip; автоматически раз в сутки", act: "backup" })}
       </div>
-      ${backups === null ? "" : backups.length ? html`<div class="card list">${backups.map(b => row({ lead: html`<span class="more-ico" style="background:var(--surface-3);color:var(--text-2)">${ico("download", { size: 18 })}</span>`, title: b.name, sub: `${fmtDate(b.created_at.slice(0, 10), { year: true })} ${b.created_at.slice(11, 16)} · ${(b.size / 1024 / 1024).toFixed(1).replace(".", ",")} МБ`, act: "dl", attrs: `data-name="${b.name}"` }))}</div>` : ""}
+      ${backups === null ? "" : backups.length ? html`<div class="card list">${backups.map(b => row({ lead: html`<span class="more-ico" style="background:var(--surface-3);color:var(--text-2)">${ico("download", { size: 18 })}</span>`, title: b.name, sub: `${fmtDate(b.created_at.slice(0, 10), { year: true })} ${b.created_at.slice(11, 16)} · ${(b.size / 1024 / 1024).toFixed(1).replace(".", ",")} МБ`, act: "dl", attrs: `data-name="${b.name}"` }))}</div>` : ""}` : ""}
 
       <div class="sec-title"><span>Связь и данные</span></div>
       <div class="card list">
         ${row({ lead: html`<span class="more-ico">${ico("cloud")}</span>`, title: "Очередь отправки", sub: "что ещё не ушло на сервер", act: "queue", chevron: true })}
-        ${row({ lead: html`<span class="more-ico">${ico("sparkle")}</span>`, title: "Первый запуск", sub: "счета, бот, курс — мастер для новой установки", act: "setup", chevron: true })}
+        ${own ? row({ lead: html`<span class="more-ico">${ico("sparkle")}</span>`, title: "Первый запуск", sub: "счета, бот, курс — мастер для новой установки", act: "setup", chevron: true }) : ""}
         ${row({ lead: html`<span class="more-ico">${ico("refresh")}</span>`, title: "Обновить данные", sub: "перечитать справочники и кэш", act: "refresh" })}
         ${isMock() ? row({ lead: html`<span class="more-ico" style="background:var(--warn-soft);color:var(--warn)">${ico("zap")}</span>`, title: "Режим моков включён", sub: `данные из docs/fixtures · «сервер моков» принял ${mockServerLog().length} записей`, side: html`<button class="btn btn-sm" data-act="mock-reset">Сбросить</button>` }) : ""}
       </div>
@@ -100,6 +111,14 @@ export async function mount(el, params, ctx) {
     if (a === "setup") { localStorage.removeItem("setup_skipped"); ctx.go("#/setup"); }
     if (a === "acc") accSheet(S.acc.get(Number(b.dataset.id)));
     if (a === "categories") ctx.go("#/categories");
+    if (a === "access") ctx.go("#/access");
+    if (a === "me-name") {
+      const name = await promptSheet({ title: "Моё имя", label: "Как тебя видят в «Доступе» и журнале", value: S.me?.user?.name || "", inputmode: "text" });
+      if (name && name.trim() && name.trim() !== S.me?.user?.name) {
+        try { await apiDirect("PATCH", "me", { name: name.trim() }); S.me.user.name = name.trim(); toast("Сохранил"); draw(); } catch (e) { toast(e.message || "Не получилось", { kind: "err" }); }
+      }
+    }
+    if (a === "me-link") linkSheet();
     if (a === "excel") excelSheet();
     if (a === "backup") { const r = await apiSend("POST", "backups", null, { label: "резервная копия" }); toast("Делаю копию…"); r.done.then(x => { if (x.data?.name) { backups = [x.data, ...(backups || []).filter(b2 => b2.name !== x.data.name)]; draw(); toast("Копия готова"); } }).catch(e => toast(e.message, { kind: "err" })); }
     if (a === "dl") { if (isMock()) toast("На моках файлов копий нет", { kind: "err" }); else location.href = fileUrl(`backups/${b.dataset.name}`); }
@@ -156,6 +175,23 @@ export async function mount(el, params, ctx) {
       a.in_forecast = e.target.checked; invalidate("forecast");
     });
   }
+  // «Вход с компьютера»: одноразовая ссылка для браузера — почту подтверждает Cloudflare Access (§2.3)
+  async function linkSheet() {
+    if (isMock()) { toast("На моках ссылки нет — нужно ядро", { kind: "err" }); return; }
+    let r;
+    try { r = await apiDirect("POST", "me/link"); } catch (e) { toast(e.message || "Не получилось", { kind: "err", timeout: 4000 }); return; }
+    const web = r?.links?.web || "", tgl = r?.links?.telegram || "";
+    const box = (label, url, k) => html`<div class="field"><span class="field-label">${label}</span><div class="tg-url"><code>${url}</code><button class="icon-btn" data-copy="${k}" aria-label="Копировать">${ico("copy", { size: 18 })}</button></div></div>`;
+    const s = openSheet({
+      title: "Вход с другого устройства",
+      body: html`<p class="sheet-text">Одноразовые ссылки, показываются один раз. Открой нужную там, откуда хочешь входить.</p>
+        ${tgl ? box("Через Телеграм — привяжет твой Телеграм (бот и Mini App)", tgl, "tg") : ""}
+        ${web ? box("В браузере на компьютере — привяжет почту, которой входишь", web, "web") : ""}
+        ${r?.expires_at ? html`<p class="field-hint">Действует до ${fmtDate(r.expires_at.slice(0, 10))} ${r.expires_at.slice(11, 16)}.</p>` : ""}
+        <button class="btn btn-primary btn-lg btn-block" data-close>Готово</button>`,
+    });
+    s.body.querySelectorAll("[data-copy]").forEach(b => { b.onclick = async () => { try { await navigator.clipboard.writeText(b.dataset.copy === "tg" ? tgl : web); toast("Ссылка скопирована", { timeout: 1500 }); } catch { toast("Выдели и скопируй вручную", { kind: "err" }); } }; });
+  }
   function excelSheet() {
     const to = thisMonth(), from = addMonths(to, -5);
     const s = openSheet({
@@ -169,7 +205,7 @@ export async function mount(el, params, ctx) {
       const f = s.body.querySelector("[name=from]").value, t = s.body.querySelector("[name=to]").value;
       if (isMock()) { toast("Выгрузка появится в волне 3 (на моках файла нет)", { timeout: 3500 }); return; }
       try {
-        const r = await fetch(fileUrl(`export/xlsx?from=${f}&to=${t}`), { headers: tg.initData() ? { "X-Telegram-Init-Data": tg.initData() } : {} });
+        const r = await fetch(fileUrl(`export/xlsx?from=${f}&to=${t}`), { headers: authHeaders() });
         if (r.status === 501) { toast("Выгрузка будет в волне 3", { timeout: 3000 }); return; }
         if (!r.ok) throw new Error(`Ошибка ${r.status}`);
         const blob = await r.blob();

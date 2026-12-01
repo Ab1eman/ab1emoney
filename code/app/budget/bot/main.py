@@ -2,7 +2,7 @@
 
 async def start_polling(app_state) — вызывается из lifespan FastAPI (B1), если TG_BOT_ENABLED=1.
 def run() — отдельный процесс для отладки: python -m budget bot.
-Только апдейты от TG_ALLOWED_USER_IDS; токен только из .env, в логах '***'.
+Кого пускать, решает core.users (приглашения, accounts.md §5); токен — из настроек или .env, в логах '***'.
 """
 from __future__ import annotations
 
@@ -18,17 +18,18 @@ from aiogram import Bot, Dispatcher
 from aiogram.types import BotCommand
 
 from budget.bot import digest
-from budget.bot.handlers import Context, build_router, set_menu_button
+from budget.bot.handlers import build_router, set_menu_button
+from budget.bot.session import Context
 from budget.config import APP_DIR, Config, load_config, read_env_file
-from budget.db import Database
-from budget.services import telegram_settings
+from budget.access import telegram_settings
 
 log = logging.getLogger("budget.bot")
 NO_TOKEN = "TG_BOT_TOKEN пуст — бот не запущен."
 REDACTED_LOGGERS = ("aiogram", "aiogram.dispatcher", "aiogram.event", "aiogram.middlewares", "aiohttp", "asyncio")
 COMMANDS = (("onhand", "на руках к концу месяца"), ("month", "расходы месяца"), ("today", "траты за сегодня"),
             ("debts", "кто сколько должен"), ("person", "досье: /person имя"), ("undo", "отменить последнюю запись"),
-            ("rate", "курс $"), ("digest", "сводка"), ("app", "открыть приложение"), ("help", "справка"))
+            ("rate", "курс $"), ("digest", "сводка"), ("budget", "чей бюджет открыт"), ("app", "открыть приложение"),
+            ("help", "справка"))
 
 
 TOKEN_SHAPE = re.compile(r"\d{5,}:[A-Za-z0-9_-]{30,}")
@@ -67,9 +68,9 @@ def webapp_url(env: dict[str, str] | None = None, env_file=None) -> str:
     return merged.get("WEBAPP_URL", "").strip()
 
 
-def build_dispatcher(db, allowed: frozenset[int], url: str = "") -> Dispatcher:
+def build_dispatcher(hub, url: str = "") -> Dispatcher:
     dp = Dispatcher()
-    dp.include_router(build_router(Context(db, allowed, url)))
+    dp.include_router(build_router(Context(hub, url)))
     return dp
 
 
@@ -116,16 +117,17 @@ async def _poll_until_stopped(dp: Dispatcher, bot: Bot, **kwargs) -> None:
         raise
 
 
-async def poll(config: Config, db, *, handle_signals: bool = False) -> None:
+async def poll(config: Config, hub, *, handle_signals: bool = False) -> None:
     protect_logs(config.tg_bot_token)
-    if not config.tg_allowed_user_ids:
-        log.warning("TG_ALLOWED_USER_IDS пуст — никого не пущу. Напиши боту: в журнале появится твой id.")
+    known = await asyncio.to_thread(hub.active_tg_ids)
+    if not known:
+        log.warning("ни у кого не привязан Telegram: бот ответит только на приглашение или код первого запуска")
     bot = Bot(token=config.tg_bot_token)
     url = webapp_url() if config.tg_webapp_url is None else config.tg_webapp_url      # из настроек приложения
-    dp = build_dispatcher(db, config.tg_allowed_user_ids, url)
+    dp = build_dispatcher(hub, url)
     background = [asyncio.create_task(_set_commands(bot)),
-                  asyncio.create_task(_set_menu_buttons(bot, config.tg_allowed_user_ids, url)),
-                  asyncio.create_task(digest.loop(bot, db, config.tg_allowed_user_ids))]
+                  asyncio.create_task(_set_menu_buttons(bot, known, url)),
+                  asyncio.create_task(digest.loop(bot, hub))]
     try:
         log.info("бот запущен (long polling)")
         await _poll_until_stopped(dp, bot, handle_signals=handle_signals,
@@ -143,7 +145,7 @@ async def start_polling(app_state) -> None:
     if not config.tg_bot_token:
         log.warning(NO_TOKEN)
         return
-    await poll(config, app_state.db)
+    await poll(config, app_state.access)
 
 
 def run(config: Config | None = None) -> int:
@@ -153,19 +155,20 @@ def run(config: Config | None = None) -> int:
     if config.tg_bot_forced_off:
         log.warning("бот запрещён настройкой TG_BOT_ENABLED=0")     # он работает в другом месте
         return 1
-    db = None
-    if config.db_path.is_file():
-        db = Database(config.db_path)
-        db.init()
-        telegram_settings.apply(config, db)
+    hub = None
+    if config.core_path.is_file():
+        from budget.api.app import build_hub      # здесь: api.app сам импортирует модуль бота
+
+        hub = build_hub(config)
+        telegram_settings.apply(config, hub.core)
     if not config.tg_bot_token:
         log.warning(NO_TOKEN)
         return 1
-    if db is None:
+    if hub is None:
         print("Нет базы — сначала запусти сервер: python -m budget serve", file=sys.stderr)
         return 1
     try:
-        asyncio.run(poll(config, db, handle_signals=True))
+        asyncio.run(poll(config, hub, handle_signals=True))
     except KeyboardInterrupt:
         pass
     except Exception as exc:  # noqa: BLE001 — в тексте ошибки может быть токен

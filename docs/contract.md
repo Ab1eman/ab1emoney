@@ -16,6 +16,19 @@
 
 ## Журнал изменений
 
+### Аккаунты (пп. 28–28а, `docs/accounts.md`), схема 9 (миграция `009_audit_user.sql`) + новый файл `core.sqlite`
+| Что | Изменение | Нужно клиенту / боту / деплою |
+|---|---|---|
+| Данные | бюджет = свой файл `DATA_DIR/budgets/<public_id>/budget.sqlite` (+ `photos/`, `imports/`, `exports/`, `backups/`, `personal.json` в той же папке); пользователи, участие, приглашения, настройки бота — `DATA_DIR/core.sqlite` (`sql_core/C001_init.sql`). `audit_log.user_id` — кто (канал по-прежнему в `actor`) | деплой: `python -m budget accounts migrate` при остановленном сервере (§7.4); новый код **не стартует** на старой раскладке |
+| Выбор бюджета | заголовок **`X-Budget-Id: <public_id>`** на каждом запросе API; без него — бюджет по умолчанию. В ответах API `X-Budget-Id` (чей ответ); у чужого бюджета (`viewer`, просмотр админом) ещё `X-Budget-Cache: no` | B3: слать заголовок, ключевать кэш/очередь по бюджету, ответы с `X-Budget-Cache: no` не кэшировать |
+| Кто пускается | решает `core.users` (почта из Access / Telegram id / единственный админ в `local`); не пользователь → 403 `forbidden` `details.reason = "not_invited"`. `TG_ALLOWED_USER_IDS` и «Разрешённые id» больше ничего не решают | B4: `Gate` по `Hub.bot_user()` на каждый апдейт |
+| Права | у каждого маршрута политика (§3.6); отказ — 403 с `details.reason`: `read_only`, `owner_only`, `admin_only`, `setup_required`, `not_invited`; чужой / несуществующий / мусорный бюджет — 404 `not_found` `details.entity = "budget"` | показать «только просмотр» и «доступ закрыт» |
+| Новые маршруты | `/me` (новая форма), `PATCH /me`, `POST /me/link`, `GET /access/budgets`, `PATCH /access/budgets/{id}`, `GET /join/{token}`, `POST /join`, `POST /setup`, `GET /access`, `POST/DELETE /access/invites…`, `POST/DELETE /access/memberships…`, `PATCH /access/users/{id}`, `GET /access/audit` — §4.19 | экран «Настройки → Доступ» (только админ), страница `{BASE}/join/<токен>`, мастер первого запуска с кодом |
+| Телеграм | настройки бота — уровень сервера, только админ; `allowed_user_ids` в ответе — Telegram id включённых пользователей (только чтение), `PATCH` с `allowed_user_ids` → 422; `digest` — сводка выбранного бюджета | убрать поле «Разрешённые id» |
+| `viewer` / просмотр админом | только политика `read`; без фото (`photo_url: null`), Excel, копий, импорта, ссылок должникам, настроек, подсказок; соединение с базой только на чтение | скрыть запись |
+| CLI | у команд с данными `--budget <public_id>` (без него — бюджет первого админа); `accounts migrate | rollback | list` | — |
+| Окружение | `CF_ACCESS_AUD` — список через запятую; `CF_SERVICE_TOKEN_IDS` — сервисные токены Access, которые считаются админом; `BUDGET_ADMIN_EMAIL` / `BUDGET_ADMIN_TG_ID` — первый админ без кода | D: AUD нового Access-приложения, id сервисного токена агентов |
+
 ### Дерево категорий из приложения, схема без изменений
 | Что | Изменение | Нужно клиенту / деплою |
 |---|---|---|
@@ -203,7 +216,7 @@ Docker и деплой — потом (§1.4).
 
 ## 3. Вход
 
-`BUDGET_AUTH_MODE` = `local` | `lan_pin` | `cf_access`. Независимо от режима запрос с заголовком `X-Telegram-Init-Data` проверяется как Mini App (§3.3). `GET /api/v1/health` открыт всегда. Ответ на любой запрос без входа — 401 `auth_required`, с неверной подписью — 401 `auth_invalid`, чужой пользователь — 403 `forbidden`.
+`BUDGET_AUTH_MODE` = `local` | `lan_pin` | `cf_access`. Независимо от режима запрос с заголовком `X-Telegram-Init-Data` проверяется как Mini App (§3.3). `GET /api/v1/health` открыт всегда. Ответ на любой запрос без входа — 401 `auth_required`, с неверной подписью — 401 `auth_invalid`, подтверждённая личность, которой нет в `core.users` (или отключена), — 403 `forbidden` `details.reason = "not_invited"` (§3.6).
 
 ### 3.1 Локально
 - `local` — без входа. **Сервер обязан слушать только 127.0.0.1**: если `BUDGET_HOST` не loopback, а режим `local`, процесс не стартует (сообщение «для доступа с телефона включи lan_pin»).
@@ -213,22 +226,42 @@ Docker и деплой — потом (§1.4).
 ### 3.2 На сервере — Cloudflare Access
 - Домен целиком закрыт Cloudflare Access (например, одноразовый PIN на почту владельца), трафик приходит через Cloudflare Tunnel, origin снаружи недоступен.
 - Второй слой — приложение само проверяет заголовок `Cf-Access-Jwt-Assertion` на каждом запросе (кроме `/health`): RS256, ключи `https://<CF_ACCESS_TEAM_DOMAIN>/cdn-cgi/access/certs` (кэш 1 ч, обновление при неизвестном `kid`), `aud` = `CF_ACCESS_AUD`, `iss` = `https://<CF_ACCESS_TEAM_DOMAIN>`, `exp`/`nbf` с допуском 60 с. Реализация — PyJWT (`pyjwt[crypto]`).
-- Email из JWT пишется в `MeOut.user.email` и в `audit_log` не нужен (пользователь один).
+- *(аккаунты)* `CF_ACCESS_AUD` может быть списком через запятую (переключение на отдельное Access-приложение `/budget`). Почта из JWT (в нижнем регистре) ищется в `core.users.email`; JWT сервисного токена без почты пускается только если его `common_name` ∈ `CF_SERVICE_TOKEN_IDS` — тогда это админ.
 - Развёртывание за Cloudflare Tunnel + Access — `deploy/README.md`.
 - *(п. 24)* **Единственный путь без входа — `{BASE}/s/`** (страница должника, §4.16): приложение не требует там JWT, Host-ограничение режима `local` остаётся. На сервере нужен Bypass Access ровно на `/budget/s` — включать только вместе с версией, где это есть. Всё остальное, включая статику интерфейса и `/share/`, по-прежнему за входом.
 
 ### 3.3 Telegram Mini App — подпись `initData`
 - Клиент внутри Telegram шлёт сырую строку `Telegram.WebApp.initData` в заголовке `X-Telegram-Init-Data` с каждым запросом.
-- Сервер: разобрать как query string; `hash` вынуть; `data_check_string` = все остальные пары `key=value`, отсортированные по ключу, через `\n`; `secret_key = HMAC_SHA256(key="WebAppData", msg=TG_BOT_TOKEN)`; `hex(HMAC_SHA256(key=secret_key, msg=data_check_string)) == hash` (сравнение `hmac.compare_digest`); `auth_date` не старше `TG_INITDATA_MAX_AGE` (86 400 с); `user.id` ∈ `TG_ALLOWED_USER_IDS`.
+- Сервер: разобрать как query string; `hash` вынуть; `data_check_string` = все остальные пары `key=value`, отсортированные по ключу, через `\n`; `secret_key = HMAC_SHA256(key="WebAppData", msg=TG_BOT_TOKEN)`; `hex(HMAC_SHA256(key=secret_key, msg=data_check_string)) == hash` (сравнение `hmac.compare_digest`); `auth_date` не старше `TG_INITDATA_MAX_AGE` (86 400 с); *(аккаунты)* `user.id` — включённый пользователь `core.users.tg_user_id`, иначе 403 `not_invited` (`TG_ALLOWED_USER_IDS` больше не решает).
 - **Вопрос деплоя (C0-4):** WebView Telegram не пройдёт вход Cloudflare Access. Нужен обход Access на путь Mini App и его API, а вход там обеспечивает подпись Telegram. Варианты: (а) отдельное Access-приложение с Bypass на `example.com/budget/tg/*`, приложение на путях `/budget/tg/…` принимает только `X-Telegram-Init-Data`; (б) без изменений в Cloudflare — через уже существующий Bypass `/share/*`: правило туннеля `^/share/budget-tg(/.*)?$` → контейнер бюджета (так сделан опросник «ноутбук»). Код v1 поддерживает оба: префикс Mini App задаётся `TG_MINIAPP_PREFIX` (по умолчанию `/tg`), на нём режим входа — только Telegram.
 
 ### 3.4 Бот
-- Только апдейты от `from.id ∈ TG_ALLOWED_USER_IDS` (и только личный чат с ботом). Остальные игнорируются молча.
+- *(аккаунты)* Только апдейты от включённого пользователя (`Hub.bot_user(from.id)`, проверка на **каждый** апдейт) и только личный чат с ботом; неизвестным — молчание, кроме `/start inv_<токен>` и `/start setup_<код>` (B4, `docs/accounts.md` §5). Контекст апдейта — `Hub.bot_ctx(from.id[, public_id])`.
 - Токен бота владелец создаст сам; хранится только в `.env` (`TG_BOT_TOKEN`), никогда не логируется (в логах — `***`).
 
 ### 3.5 Секреты
 `code/app/.env` (в `.gitignore`), пример — `code/app/.env.example` без значений. В логах и ответах API секретов нет никогда.
 *(п. 25)* Токен, введённый в приложении, лежит в `DATA_DIR/secrets.json` (права 0600; не в базе, не в резервных копиях и выгрузках; серверный бэкап базы его не содержит — после восстановления на новом месте токен вводят заново или берут из `.env`). Заданное в приложении главнее `.env`; удалённый в приложении токен из `.env` не возвращается. `TG_BOT_ENABLED`: пусто — решает приложение, `1` — по умолчанию включён, `0` — **запрещён совсем** (копии и компьютер разработчика: второй бот отбирал бы сообщения у боевого).
+
+### 3.6 Аккаунты: кто, в каком бюджете и что можно *(пп. 28–28а, `docs/accounts.md`)*
+- **Бюджет** — свой файл SQLite; `public_id` = `b` + 12 символов `[a-z2-7]` (он же `X-Budget-Id`, он же имя папки). Объекты в разных бюджетах имеют одинаковые id — клиент ключует кэш по бюджету.
+- **Выбор бюджета:** `X-Budget-Id` на каждом запросе; без заголовка — `users.default_budget_id` (или первое участие). Не участник, нет такого, мусор в заголовке — **404 `not_found`, `details.entity = "budget"`** одинаково (`errors.budget_not_found`). Права проверяются по `core.sqlite` на каждый запрос — отзыв действует сразу.
+- **Роли:** `owner` — всё в своём бюджете; `viewer` — только чтение (выдаёт админ); `admin_view` — админ в чужом бюджете без участия: как `viewer`, каждый день первый просмотр пишется в `core_audit` (`budget.admin_view`). Соединение с базой для `viewer`/`admin_view` открывается только на чтение (SQLite `mode=ro`).
+- **Политики маршрутов** (у каждого маршрута ровно одна, иначе сервер не стартует):
+
+| Политика | Кто | Маршруты |
+|---|---|---|
+| `open` | все | `GET /health`, `POST /auth/pin` |
+| `invitee` | вход подтверждён, пользователем быть не обязательно | `GET /join/{token}`, `POST /join`, `POST /setup` |
+| `user` | любой пользователь, бюджет не выбирается | `GET/PATCH /me`, `POST /me/link`, `GET /access/budgets`, `PATCH /access/budgets/{id}` (владелец или админ) |
+| `read` | `owner`, `viewer`, `admin_view` | все GET данных бюджета (счета, категории, операции, шаблоны, люди, долги, обещания, места, план, лимиты, курсы, отчёты, прогноз, календарь, правила, `meta`) |
+| `write` | `owner` | все POST/PATCH/PUT/DELETE данных, `POST /quick/parse`, `GET /hints` |
+| `owner` | `owner` | `GET/PATCH /settings`, `GET /export/xlsx`, `/backups*`, `/imports*`, `/people/{id}/photo`, `/people/{id}/reminder`, `/people/{id}/shares`, `DELETE /shares/{id}` |
+| `admin` | `users.is_admin` | `/settings/telegram*`, `GET /access`, `/access/invites*`, `/access/memberships*`, `PATCH /access/users/{id}`, `GET /access/audit` |
+
+- **Отказы:** 403 `forbidden` с `details.reason`: `not_invited` (не пользователь или отключён), `setup_required` (админа ещё нет — нужен код первого запуска), `read_only` (запись в чужом бюджете; `details.budget`), `owner_only`, `admin_only`, `budget_unavailable` (бюджет закрыт: не обновилась схема), `self`, `last_admin`, `owner_membership`, `web_only` (из Mini App нельзя), `no_identity`, `bad_setup_code`.
+- **Ответы:** `X-Budget-Id` — бюджет ответа; для `viewer`/`admin_view` ещё `X-Budget-Cache: no` (такие ответы на устройстве не кэшировать). У `viewer`/`admin_view` `photo_url` всегда `null`. У `viewer` (не у админа) в объектах людей (`PersonOut`, `PersonShort`, `DebtRow`) ещё `phone`, `telegram`, `notes` = `null`, `aliases` = `[]`; долги, история и надёжность — как у владельца.
+- **Первый запуск:** `local`/`lan_pin` — админ «Владелец» и «Мой бюджет» создаются сами; `BUDGET_ADMIN_EMAIL`/`BUDGET_ADMIN_TG_ID` — так же; иначе сервер пишет в журнал код первого запуска (8 символов, новый при каждом старте, пока админа нет) → `POST /setup {code}` или боту `/start setup_<код>`.
 
 ---
 
@@ -380,11 +413,33 @@ Docker и деплой — потом (§1.4).
 - `TelegramSettingsOut`: `token_set`, `token_changed_at` (смена из приложения), `bot_username`, `status` = `running` | `no_token` | `disabled` | `error` (+`status_detail`: вид ошибки или пояснение о запрете), `enabled`, `allowed_user_ids`, `miniapp_url` (он же WEBAPP_URL, только `https://`), `digest` (то же значение, что `settings.digest`). **Токен и его части не отдаются нигде.**
 - `PUT …/token` сначала проверяет токен (`getMe`), сохраняет только принятый; первый токен из приложения включает бота. `DELETE` — удаляет и останавливает. Запросы с токеном не запоминаются для повторов: слать напрямую, не через офлайн-очередь.
 - Смена токена, списка, адреса или выключателя перезапускает бота в том же процессе: новый запускается только после полной остановки старого (двух опрашивающих не бывает). Сводка перезапуска не требует. Проверка подписи Mini App берёт новые токен и список сразу.
-- Из Mini App нельзя менять токен и `allowed_user_ids` (403): её вход держится на них.
+- Из Mini App нельзя менять токен (403 `web_only`): её вход держится на нём.
+- *(аккаунты)* Все `/settings/telegram*` — только админ (403 `admin_only`); настройки бота лежат в `core.instance_settings`, токен — в `secrets.json`. `allowed_user_ids` в ответе — Telegram id включённых пользователей (только чтение); `PATCH` с `allowed_user_ids` → 422 (кого пускать, решают приглашения, §4.19). `digest` в ответе и в `PATCH` — сводка выбранного бюджета (`X-Budget-Id`).
 - Прочие «настройки из приложения»: курс — `/rates` и `fallback_rate_e4`; комиссия — `transfer_fee_bp` счёта-кредитки (`PATCH /accounts/{id}`); сводка, лимиты, пороги — `/settings`. `base_path`, режим входа и адрес сервера меняются только в окружении сервера (из приложения они бы заперли владельца) и видны в `/meta` и `/me`.
 
 ### 4.18 Первый запуск *(п. 26)*
 Совсем пустая база при старте получает дерево категорий по умолчанию (`services/bootstrap.py`; без личного), счёт «Наличные» и общие правила мест. В базу с данными ничего не добавляется. `meta.setup`: `needed` — пока нет ни остатков, ни записей (показать мастер «счета → бот → курс»); `accounts`, `bot`, `rate` — что уже сделано.
+
+### 4.19 Аккаунты: API *(пп. 28–28а)* — модели в `schemas.py`, примеры в `docs/examples/accounts/` (+ `index.json`)
+| Метод и путь | Политика | Тело | Ответ | Ошибки |
+|---|---|---|---|---|
+| GET `/me` | user | — | `MeOut`: `auth_mode`, `user {id, name, email, tg_user_id, is_admin}`, `budgets[]` (`MeBudgetOut`: `id`, `name`, `role` owner/viewer/admin_view, `is_default`, `status`), `current_budget` | 403 `not_invited`, `setup_required` |
+| PATCH `/me` | user | `MePatch {name}` | `MeOut` | 422 |
+| POST `/me/link` | user | — | `LinkOut {links.telegram, links.web, expires_at}` 201 — второй способ входа для себя (24 ч, один раз): `web` (`{BASE}/join/<токен>` за Access) привязывает почту, `telegram` (`t.me/<бот>?start=inv_<токен>`) — Telegram id; так админ локальной установки получает вход через бота | — |
+| GET `/access/budgets` | user | — | `Page[MeBudgetOut]` | — |
+| PATCH `/access/budgets/{id}` | user (владелец или админ) | `BudgetPatch {name}` | `MeOut` | 404 `entity=budget`, 403 `owner_only` |
+| GET `/join/{token}` | invitee | — | `JoinPreviewOut {label, kind, invited_by, grant_budget, expires_at}` | 404 `entity=invite` |
+| POST `/join` | invitee | `JoinIn {token}` | `MeOut` (уже пользователь) | 404 `entity=invite` (неверный, просроченный, отозванный, использованный — не различаются), 403 `no_identity` |
+| POST `/setup` | invitee | `SetupIn {code, name?}` | `MeOut` (первый админ и его бюджет) | 403 `bad_setup_code` |
+| GET `/access` | admin | — | `AccessOut {users[], budgets[] (владелец, viewers[]), invites[]}` | — |
+| POST `/access/invites` | admin | `InviteIn {label, kind: new_user/viewer, grant_budget?, expires_days 1–7 (3), bind any/tg/email}` | `InviteOut` 201 с `links {telegram: t.me/<бот>?start=inv_<токен> или null, web: …/join/<токен>}`, `shown_once: true` — токен больше нигде не покажется | 422 |
+| DELETE `/access/invites/{id}` | admin | — | 204 | 404 |
+| POST `/access/memberships` | admin | `MembershipIn {budget, user_id}` | `MembershipOut` 201 (уже есть — тот же id) | 422 |
+| DELETE `/access/memberships/{id}` | admin | — | 204; следующий запрос того человека к бюджету — 404 | 403 `owner_membership` |
+| PATCH `/access/users/{id}` | admin | `AccessUserPatch {disabled?, name?}` | `AccessOut` | 403 `self`, `last_admin`; 404 |
+| GET `/access/audit?limit=` | admin | — | `Page[AccessAuditOut]` (новые сверху) | — |
+
+Приглашение одноразовое (два одновременных принятия — одно успешное), в базе только sha256 токена, токен маскируется в журналах (`/join/***`). Страница `{BASE}/join/<токен>` — то же приложение (`index.html`), за Access. `new_user` — свой бюджет (+ просмотр `grant_budget`, если задан); `viewer` — человек без своего бюджета, только просмотр `grant_budget`. Уже существующий пользователь при принятии только получает участие.
 
 ### 4.14 Настройки (`settings`)
 | Ключ | По умолчанию | Смысл |
@@ -419,7 +474,7 @@ Docker и деплой — потом (§1.4).
 | Метод и путь | Тело | Ответ | Ошибки | Пример |
 |---|---|---|---|---|
 | GET `/health` | — | `HealthOut` | — | `health.get.response` |
-| GET `/me` | — | `MeOut` | 401 | `me.get.response` |
+| GET `/me` и аккаунты — §4.19 | — | `MeOut` | 401, 403 | `me.get.response`, `accounts/*` |
 | POST `/auth/pin` | `PinIn` | `MeOut` + кука | 401 `auth_invalid`, 429-подобная пауза = 401 с `details.retry_after` | `auth.pin.*` |
 | GET `/meta` | — | `MetaOut` — всё для офлайна: счета с остатками, дерево категорий, типы с подписями, люди кратко, шаблоны, настройки, курс | — | `meta.get.response`, полный мок `fixtures/api/meta.json` |
 | GET `/settings` · PATCH `/settings` | `SettingsPatch` | `SettingsOut` | 422 | `settings.*` |
@@ -553,7 +608,7 @@ Docker и деплой — потом (§1.4).
 | `validation_error` | 422 | поля не прошли проверку | `fields: {поле: "что не так"}` |
 | `auth_required` | 401 | нет входа | — |
 | `auth_invalid` | 401 | подпись/PIN неверны или просрочены | `retry_after` (PIN) |
-| `forbidden` | 403 | пользователь не в списке | `tg_user_id` |
+| `forbidden` | 403 | нет прав (аккаунты, §3.6) | `reason`: `not_invited`, `setup_required`, `read_only`, `owner_only`, `admin_only`, …; `budget` |
 | `not_found` | 404 | нет объекта | `entity`, `id` |
 | `share_not_found` | 404 | ссылка должнику неизвестна, отозвана или истекла (не различаются) | — |
 | `rate_limited` | 429 | слишком часто открывают `{BASE}/s/` | — |
@@ -733,6 +788,10 @@ score = round(100 × Σ вес × компонента)
 
 ### 7.3 Ключи идемпотентности
 Операция из выписки получает `client_id = "imp:" + sha1(line_key)[:20]` (строка комиссии — `+ ":fee"`), поэтому повторная загрузка той же выписки ничего не дублирует.
+
+### 7.4 Переход на аккаунты *(п. 28, `docs/accounts.md` §6)*
+`python -m budget accounts migrate [--admin-tg-id N] [--admin-email A]` при **остановленном** сервере и боте. Ничего не делает, если `core.sqlite` уже есть. Владелец: Telegram id — флаг, иначе `settings.tg_allowed_user_ids` базы, иначе `TG_ALLOWED_USER_IDS` (ровно один, иначе остановка без изменений); почта — флаг или `owner_email` в `personal.json` (в режиме `cf_access` обязательна). Старая база копируется через `sqlite3 backup` в `budgets/<public_id>/`, применяется 009; `photos/ imports/ exports/` переезжают в папку бюджета, `personal.json` копируется; `core.sqlite` собирается во временном файле (админ, бюджет «Мой бюджет», `tg_*` → `instance_settings`, все ссылки должникам → `share_routes`). Сверка «до/после»: строки каждой таблицы, сумма по месяцам, сальдо по людям, «должны мне», реальные расходы и доход ноября, число операций. Расхождение — всё возвращается, код ≠ 0. Только после сверки `core.sqlite` ставится на место, старый файл → `budget.sqlite.pre-accounts-<время>`.
+Откат: `python -m budget accounts rollback` — бюджет админа копией → `data/budget.sqlite`, папки назад, `core.sqlite` в сторону; старый код читает файл после 009 (незнакомую миграцию пропускает), записи после переноса сохраняются.
 
 ---
 

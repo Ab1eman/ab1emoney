@@ -1,0 +1,165 @@
+"""Пользователи: личность → пользователь (docs/accounts.md §2.1), имя, отключение, привязка входа."""
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass
+from datetime import datetime
+
+from budget import timeutil
+from budget.access import core
+from budget.errors import ApiError, ErrorCode
+
+SEEN_EVERY_SECONDS = 600            # last_seen_at не чаще раза в 10 минут
+NOT_INVITED = "Тебя ещё не пригласили. Попроси ссылку у того, кто дал тебе адрес."
+MAX_NAME = 60
+
+
+@dataclass(frozen=True)
+class User:
+    id: int
+    name: str
+    email: str | None
+    tg_user_id: int | None
+    is_admin: bool
+    default_budget_id: int | None
+    bot_budget_id: int | None
+    disabled: bool
+    last_seen_at: str | None = None
+
+    @property
+    def login(self) -> list[str]:
+        return [k for k, v in (("email", self.email), ("tg", self.tg_user_id)) if v]
+
+
+def _user(r) -> User | None:
+    if r is None:
+        return None
+    return User(id=r["id"], name=r["name"], email=r["email"], tg_user_id=r["tg_user_id"], is_admin=bool(r["is_admin"]),
+                default_budget_id=r["default_budget_id"], bot_budget_id=r["bot_budget_id"],
+                disabled=r["disabled_at"] is not None, last_seen_at=r["last_seen_at"])
+
+
+def not_invited() -> ApiError:
+    return ApiError(ErrorCode.FORBIDDEN, NOT_INVITED, {"reason": "not_invited"})
+
+
+def by_id(conn: sqlite3.Connection, user_id: int) -> User | None:
+    return _user(conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone())
+
+
+def by_email(conn: sqlite3.Connection, email: str | None) -> User | None:
+    if not email or not isinstance(email, str):
+        return None
+    return _user(conn.execute("SELECT * FROM users WHERE email=?", (email.strip().lower(),)).fetchone())
+
+
+def by_tg(conn: sqlite3.Connection, tg_user_id: int | None) -> User | None:
+    if not isinstance(tg_user_id, int) or tg_user_id <= 0:
+        return None
+    return _user(conn.execute("SELECT * FROM users WHERE tg_user_id=?", (tg_user_id,)).fetchone())
+
+
+def first_admin(conn: sqlite3.Connection) -> User | None:
+    return _user(conn.execute("SELECT * FROM users WHERE is_admin=1 AND disabled_at IS NULL ORDER BY id LIMIT 1")
+                 .fetchone())
+
+
+def count(conn: sqlite3.Connection) -> int:
+    return conn.execute("SELECT count(*) FROM users").fetchone()[0]
+
+
+def all_users(conn: sqlite3.Connection) -> list[User]:
+    return [_user(r) for r in conn.execute("SELECT * FROM users ORDER BY id")]
+
+
+def active_tg_ids(conn: sqlite3.Connection) -> frozenset[int]:
+    """Telegram id всех включённых пользователей — кого бот вообще знает."""
+    return frozenset(r[0] for r in conn.execute(
+        "SELECT tg_user_id FROM users WHERE tg_user_id IS NOT NULL AND disabled_at IS NULL"))
+
+
+def resolve(conn: sqlite3.Connection, identity, service_token_ids: frozenset[str] = frozenset()) -> User:
+    """Подтверждённая личность → пользователь. Нет такого или отключён → 403 not_invited (§2.1).
+
+    local / lan_pin — единственный админ (доступ к самому компьютеру или PIN). Сервисный токен Access без почты —
+    админ, только если его common_name в CF_SERVICE_TOKEN_IDS.
+    """
+    mode = identity.auth_mode
+    user = None
+    if mode in ("local", "lan_pin"):
+        user = first_admin(conn)
+    elif mode == "telegram":
+        user = by_tg(conn, identity.tg_user_id)
+    elif mode == "cf_access":
+        if identity.email:
+            user = by_email(conn, identity.email)
+        elif identity.service_token and identity.service_token in service_token_ids:
+            user = first_admin(conn)
+    if user is None and count(conn) == 0:
+        raise ApiError(ErrorCode.FORBIDDEN, "Сервер ещё не настроен: введи код первого запуска из журнала сервера.",
+                       {"reason": "setup_required"})
+    if user is None or user.disabled:
+        raise not_invited()
+    return user
+
+
+def touch_seen(core_db, user: User) -> None:
+    """«Был сегодня» для «Доступа». Не чаще раза в 10 минут: запись в core на каждый запрос не нужна."""
+    now = timeutil.now()
+    if user.last_seen_at:
+        try:
+            if (now - datetime.fromisoformat(user.last_seen_at)).total_seconds() < SEEN_EVERY_SECONDS:
+                return
+        except ValueError:
+            pass
+    try:
+        with core_db.write() as conn:
+            conn.execute("UPDATE users SET last_seen_at=? WHERE id=?", (timeutil.now_ts(), user.id))
+    except sqlite3.Error:
+        pass                         # «был» — не повод отказать в запросе
+
+
+def clean_name(name: str | None, default: str = "Без имени") -> str:
+    name = " ".join((name or "").split())[:MAX_NAME]
+    return name or default
+
+
+def create(conn: sqlite3.Connection, *, name: str, email: str | None = None, tg_user_id: int | None = None,
+           is_admin: bool = False) -> int:
+    email = email.strip().lower() if email else None
+    cur = conn.execute("INSERT INTO users (name, email, tg_user_id, is_admin, created_at) VALUES (?,?,?,?,?)",
+                       (clean_name(name), email, tg_user_id, int(is_admin), timeutil.now_ts()))
+    return cur.lastrowid
+
+
+def rename(conn: sqlite3.Connection, user_id: int, name: str, channel: str) -> None:
+    conn.execute("UPDATE users SET name=? WHERE id=?", (clean_name(name), user_id))
+    core.audit(conn, user_id, channel, "user.rename", f"user:{user_id}")
+
+
+def set_disabled(conn: sqlite3.Connection, actor: User, user_id: int, disabled: bool, channel: str) -> None:
+    target = by_id(conn, user_id)
+    if target is None:
+        raise ApiError(ErrorCode.NOT_FOUND, "Нет такого пользователя.", {"entity": "user", "id": user_id})
+    if target.id == actor.id and disabled:
+        raise ApiError(ErrorCode.FORBIDDEN, "Себя отключить нельзя.", {"reason": "self"})
+    if disabled and target.is_admin and conn.execute(
+            "SELECT count(*) FROM users WHERE is_admin=1 AND disabled_at IS NULL AND id<>?", (user_id,)).fetchone()[0] == 0:
+        raise ApiError(ErrorCode.FORBIDDEN, "Нельзя отключить последнего админа.", {"reason": "last_admin"})
+    conn.execute("UPDATE users SET disabled_at=? WHERE id=?", (timeutil.now_ts() if disabled else None, user_id))
+    core.audit(conn, actor.id, channel, "user.disable" if disabled else "user.enable", f"user:{user_id}")
+
+
+def link(conn: sqlite3.Connection, user_id: int, *, email: str | None = None, tg_user_id: int | None = None) -> None:
+    """Привязать второй способ входа. Занятый другим пользователем — отказ."""
+    if email:
+        email = email.strip().lower()
+        other = by_email(conn, email)
+        if other and other.id != user_id:
+            raise ApiError(ErrorCode.IN_USE, "Эта почта уже привязана к другому человеку.", {"reason": "email_taken"})
+        conn.execute("UPDATE users SET email=? WHERE id=?", (email, user_id))
+    if tg_user_id:
+        other = by_tg(conn, tg_user_id)
+        if other and other.id != user_id:
+            raise ApiError(ErrorCode.IN_USE, "Этот Telegram уже привязан к другому человеку.", {"reason": "tg_taken"})
+        conn.execute("UPDATE users SET tg_user_id=? WHERE id=?", (tg_user_id, user_id))

@@ -13,9 +13,10 @@ from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from budget import schemas as S
+from budget import schemas as S, scope
+from budget.access import shares as access_shares
 from budget.api import common as api
-from budget.errors import ERROR_STATUS, ErrorCode
+from budget.errors import ERROR_STATUS, ApiError, ErrorCode
 from budget.services import shares
 
 router = APIRouter()
@@ -97,13 +98,39 @@ def _too_often() -> Response:
     return _error(ErrorCode.RATE_LIMITED, "Слишком много запросов. Подожди минуту.")
 
 
+def _budget_ctx(request: Request, token: str):
+    """Токен → бюджет по core.share_routes → контекст системы этого бюджета. Нет маршрута — None (§3.5)."""
+    hub = request.app.state.access
+    budget = access_shares.budget_for(hub, token)
+    if budget is None:
+        return None
+    try:
+        return hub.system_ctx(budget, "web")
+    except ApiError:
+        return None
+
+
 def _data(request: Request, token: str) -> dict | None:
-    with api.db_of(request).write() as conn:
-        link = shares.find(conn, token)
-        if not link:
-            return None
-        shares.mark_opened(conn, link["id"])
-        return shares.public_page(conn, link)
+    ctx = _budget_ctx(request, token)
+    if ctx is None:
+        return None
+    with scope.use(ctx):
+        with ctx.db.read() as conn:
+            link = shares.find(conn, token)
+            if not link:
+                return None
+            page = shares.public_page(conn, link)
+        with ctx.db.write() as conn:          # счётчик просмотров — отдельной короткой записью
+            shares.mark_opened(conn, link["id"])
+    return page
+
+
+def _valid(request: Request, token: str) -> bool:
+    ctx = _budget_ctx(request, token)
+    if ctx is None:
+        return False
+    with scope.use(ctx), ctx.db.read() as conn:
+        return shares.find(conn, token) is not None
 
 
 @router.api_route("/s/{rest:path}", methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"])
@@ -129,11 +156,7 @@ async def public(request: Request, rest: str):
         if page is not None:
             return api.respond(S.SharedPageOut, page)
     elif not tail:
-        def valid() -> bool:
-            with api.db_of(request).read() as conn:
-                return shares.find(conn, token) is not None
-
-        if await run_in_threadpool(valid):
+        if await run_in_threadpool(_valid, request, token):
             path = web / PAGE                   # открытие самой страницы просмотром не считается:
             return FileResponse(path) if path.is_file() else _gone()   # её грабят и роботы мессенджеров
     allowed = limiter.miss(ip)

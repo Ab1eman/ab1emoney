@@ -15,7 +15,7 @@ initial = pytest.importorskip("budget.migrate.initial")   # разовый пе�
 @needs_real_data
 def test_every_mocked_route_has_the_same_shape(tmp_path):
     config = make_config(tmp_path)
-    database = Database(config.db_path)
+    database = Database(config.data_dir / "budget.sqlite")
     database.init()
     initial.run(database, initial.sources_for(config))
     add_demo_limits(database)           # в моках есть демо-лимиты, владелец своих ещё не задавал

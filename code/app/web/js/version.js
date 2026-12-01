@@ -1,2 +1,2 @@
 // Версия сборки интерфейса. Меняется вместе с VERSION в sw.js — по ней видно, на какой версии открыт экран.
-export const BUILD = "budget-b3-v48";
+export const BUILD = "budget-b3-v52";

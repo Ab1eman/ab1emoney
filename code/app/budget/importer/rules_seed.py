@@ -30,7 +30,9 @@ def _codes(accounts: list[dict], statement: str) -> list[str]:
 
 # Имена, телефоны и написания владельца в выписках — в personal.json (вне git), см. budget/personal.py.
 # полные имена людей, как их пишет overrides.json → full_name/display_name в приложении
-_NOT_PEOPLE = {"Мбанк", ""} | set(personal.get("override_not_people", []))
+def _not_people() -> set[str]:
+    """personal.json свой у бюджета — читается при вызове, а не при импорте модуля (accounts.md §1.6)."""
+    return {"Мбанк", ""} | set(personal.get("override_not_people", []))
 
 
 def _people() -> dict[str, str]:
@@ -172,6 +174,7 @@ def override_rules(path: Path = OVERRIDES_PATH) -> list[RuleDraft]:
     if not path.is_file():
         return []
     out = []
+    names, not_people = C.by_name(), _not_people()
     for o in json.loads(path.read_text(encoding="utf-8")):
         set_type = C.TYPE_BY_NAME.get(o["type"])
         person = o.get("person", "")
@@ -183,8 +186,8 @@ def override_rules(path: Path = OVERRIDES_PATH) -> list[RuleDraft]:
             ts_from=_ts(o["from"]),
             ts_to=_ts(o["to"], 59),
             set_type=set_type,
-            set_category_code=C.BY_NAME.get((o.get("grp", ""), o.get("cat", ""))),
-            set_person_full_name=None if person in _NOT_PEOPLE else _people().get(person, person),
+            set_category_code=names.get((o.get("grp", ""), o.get("cat", ""))),
+            set_person_full_name=None if person in not_people else _people().get(person, person),
             set_comment=o.get("note") or None,
         ))
     return out

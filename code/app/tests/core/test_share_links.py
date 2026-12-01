@@ -10,6 +10,8 @@ import logging
 import re
 import uuid
 
+import types
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -316,9 +318,16 @@ def server(db, tmp_path):
 def server_link(db, server) -> str:
     from budget.services import shares
 
+    from budget.access import shares as access_shares
+
+    token = shares.new_token()
+    hub = server.app.state.access
+    with hub.core.read() as conn:          # без входа ссылка находит бюджет через core.share_routes (§3.5)
+        budget_id = conn.execute("SELECT id FROM budgets ORDER BY id LIMIT 1").fetchone()[0]
+    access_shares.add_route(hub, types.SimpleNamespace(budget_id=budget_id), token)
     with db.write() as conn:
         pid = conn.execute("SELECT person_id FROM debt_events GROUP BY person_id ORDER BY COUNT(*) DESC").fetchone()[0]
-        return shares.create(conn, pid, 30, None, "web")["token"]
+        return shares.create(conn, pid, 30, None, "web", token=token)["token"]
 
 
 def test_only_the_share_prefix_is_open_without_login(server, db):

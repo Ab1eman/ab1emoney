@@ -24,7 +24,7 @@ def _menus(calls):
 def test_app_buttons_are_web_app_not_url(db):
     tg = Tg(db, webapp=URL)
     for command in ("/app", "/start", "/help"):
-        (button,) = _inline_buttons(tg.send(command))
+        (button,) = _inline_buttons(tg.send(command))               # владелец: в ответе одна кнопка
         assert button.web_app.url == URL
         assert button.url is None
 

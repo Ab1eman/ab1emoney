@@ -4,19 +4,20 @@ from __future__ import annotations
 from fastapi import APIRouter, Query, Request
 
 from budget import schemas as S
+from budget.access.policy import policy
 from budget.api import common as api
 from budget.services import backup, breakdown, calendar_events, forecast, hints, plan, reports
 
 router = APIRouter()
 
 
-@router.get("/reports/month")
+@router.get("/reports/month", dependencies=[policy("read")])
 def month_report(request: Request, month: str | None = None):
     month = plan.check_month(month or api.today_month())
     return api.respond(S.MonthReport, api.read(request, lambda c: reports.month_report(c, month)))
 
 
-@router.get("/reports/months")
+@router.get("/reports/months", dependencies=[policy("read")])
 def months(request: Request, month_from: str | None = Query(None, alias="from"),
            month_to: str | None = Query(None, alias="to")):
     for value, field in ((month_from, "from"), (month_to, "to")):
@@ -25,7 +26,7 @@ def months(request: Request, month_from: str | None = Query(None, alias="from"),
     return api.respond(S.MonthsOut, api.read(request, lambda c: reports.months_series(c, month_from, month_to)))
 
 
-@router.get("/reports/breakdown")
+@router.get("/reports/breakdown", dependencies=[policy("read")])
 def get_breakdown(request: Request, month: str | None = None, month_from: str | None = Query(None, alias="from"),
                   month_to: str | None = Query(None, alias="to"), group: str | None = None,
                   category: str | None = None, place: str | None = None, person: int | None = None):
@@ -34,14 +35,14 @@ def get_breakdown(request: Request, month: str | None = None, month_from: str | 
         c, focus, window, group=group, category=category, place=place, person=person)))
 
 
-@router.get("/forecast")
+@router.get("/forecast", dependencies=[policy("read")])
 def get_forecast(request: Request, month: str | None = None):
     month = plan.check_month(month or api.today_month())
     api.ensure_months(request, [month])
     return api.respond(S.ForecastOut, api.read(request, lambda c: forecast.forecast(c, month)))
 
 
-@router.get("/calendar")
+@router.get("/calendar", dependencies=[policy("read")])
 def calendar(request: Request, date_from: str | None = Query(None, alias="from"),
              date_to: str | None = Query(None, alias="to")):
     first, last = calendar_events.parse_range(date_from, date_to)
@@ -49,9 +50,9 @@ def calendar(request: Request, date_from: str | None = Query(None, alias="from")
     return api.respond(S.CalendarOut, api.read(request, lambda c: calendar_events.calendar(c, first, last)))
 
 
-@router.get("/hints")
+@router.get("/hints", dependencies=[policy("write")])
 def get_hints(request: Request):
     api.ensure_months(request, [api.today_month()])
-    last = backup.latest_ts(api.config_of(request).backups_dir)
+    last = backup.latest_ts(api.folder_of(request) / "backups")
     data = api.read(request, lambda c: hints.hints(c, last, check_backup=True))
     return api.respond(S.HintsOut, data)

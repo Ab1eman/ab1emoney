@@ -20,7 +20,7 @@ pytestmark = pytest.mark.skipif(not (MBANK.is_file() and initial.FIXTURE.is_file
 def _prepared(tmp_path, with_operations: bool) -> tuple[Database, object]:
     """База после переноса; with_operations=False — как будто выписки ещё не загружали."""
     config = make_config(tmp_path)
-    database = Database(config.db_path)
+    database = Database(config.data_dir / "budget.sqlite")
     database.init()
     source = initial.sources_for(config, sheet_snapshot=True, owner_answers=False, labels=None)
     if with_operations:

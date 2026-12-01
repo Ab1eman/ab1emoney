@@ -5,13 +5,14 @@ import { money, fmtNum, fmtRate, fmtDate, fmtTime, fmtDay, parseAmount, toInput,
 import { S, hasFeature, accounts, expenseGroups, incomeGroup, incomeGroups, accShort, patchOp, deleteOp, restoreOp, feeFor, allPeople, entityCreate, last } from "../store.js";
 import { opView, TYPE_VIEW, catEmoji, groupColor } from "../cats.js";
 import { tg } from "../tg.js";
+import { roBanner } from "../accounts.js";
 
 // ------------------------------------------------------------------ шапка
 export function topbar({ title, sub = "", back = false, actions = "" }) {
   return html`<header class="topbar ${back ? "has-back" : ""}">
     ${back ? html`<button class="icon-btn" data-nav-back aria-label="Назад">${ico("chevL")}</button>` : ""}
     <h1>${title}${sub ? html` <span class="sub">${sub}</span>` : ""}</h1>
-    <div class="topbar-actions"><span data-status></span>${actions}</div></header>`;
+    <div class="topbar-actions"><span data-status></span>${actions}</div></header>${roBanner()}`;
 }
 
 // ------------------------------------------------------------------ подписи операций

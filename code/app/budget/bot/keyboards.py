@@ -1,10 +1,13 @@
-"""Инлайн-кнопки. callback_data ≤ 64 байт: 'd:<draft_id>:<действие>[:<id>]', 'p:<person_id>:rem'."""
+"""Инлайн-кнопки. callback_data ≤ 64 байт и всегда с бюджетом (id объектов в разных бюджетах совпадают):
+'d:<public_id>:<draft_id>:<действие>[:<id>]', 'p:<public_id>:<person_id>:card|rem', 'b:<public_id>'.
+"""
 from __future__ import annotations
 
 import sqlite3
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, MenuButtonWebApp, WebAppInfo
 
+from budget import scope
 from budget.bot import drafts
 
 
@@ -20,10 +23,15 @@ def _markup(rows: list[list[InlineKeyboardButton]]) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+def _prefix(draft_id: int, public_id: str | None = None) -> str:
+    """Кнопки черновика строятся внутри контекста бюджета (Hub.run_in) — бюджет берём из него."""
+    return f"d:{public_id or scope.require('кнопки черновика').public_id}:{draft_id}"
+
+
 def main(conn: sqlite3.Connection, draft: dict) -> InlineKeyboardMarkup:
     """Карточка черновика. Если чего-то не хватает — сразу кнопки с ответами вместо «Сохранить»."""
     ident, parsed = draft["id"], draft["parsed"]
-    pre = f"d:{ident}"
+    pre = _prefix(ident)
     need = drafts.missing(parsed)
     first = need[0] if need else None
     cancel = _b("✗ Отмена", f"{pre}:no")
@@ -56,7 +64,7 @@ def main(conn: sqlite3.Connection, draft: dict) -> InlineKeyboardMarkup:
 
 
 def categories(conn: sqlite3.Connection, draft: dict) -> InlineKeyboardMarkup:
-    pre = f"d:{draft['id']}"
+    pre = _prefix(draft["id"])
     rows = _grid([_b(c["name"], f"{pre}:cat:{c['id']}")
                   for c in drafts.category_suggestions(conn, draft["parsed"])])
     rows.append([_b("Другая…", f"{pre}:grps"), _b("← Назад", f"{pre}:back")])
@@ -64,44 +72,49 @@ def categories(conn: sqlite3.Connection, draft: dict) -> InlineKeyboardMarkup:
 
 
 def groups(conn: sqlite3.Connection, draft: dict) -> InlineKeyboardMarkup:
-    pre = f"d:{draft['id']}"
+    pre = _prefix(draft["id"])
     rows = _grid([_b(g["name"], f"{pre}:grp:{g['id']}") for g in drafts.category_groups(conn, draft["parsed"])])
     rows.append([_b("← Назад", f"{pre}:back")])
     return _markup(rows)
 
 
 def group(conn: sqlite3.Connection, draft: dict, group_id: int) -> InlineKeyboardMarkup:
-    pre = f"d:{draft['id']}"
+    pre = _prefix(draft["id"])
     rows = _grid([_b(c["name"], f"{pre}:cat:{c['id']}") for c in drafts.group_categories(conn, group_id)])
     rows.append([_b("← Группы", f"{pre}:grps")])
     return _markup(rows)
 
 
 def accounts(conn: sqlite3.Connection, draft: dict) -> InlineKeyboardMarkup:
-    pre = f"d:{draft['id']}"
+    pre = _prefix(draft["id"])
     rows = _grid([_b(a["name"], f"{pre}:acc:{a['id']}") for a in drafts.account_choices(conn, draft["parsed"])])
     rows.append([_b("← Назад", f"{pre}:back")])
     return _markup(rows)
 
 
 def persons(conn: sqlite3.Connection, draft: dict) -> InlineKeyboardMarkup:
-    pre = f"d:{draft['id']}"
+    pre = _prefix(draft["id"])
     rows = _grid([_b(p["display_name"], f"{pre}:ppl:{p['id']}")
                   for p in drafts.person_choices(conn, draft["parsed"])])
     rows.append([_b("← Назад", f"{pre}:back")])
     return _markup(rows)
 
 
-def undo(draft_id: int) -> InlineKeyboardMarkup:
-    return _markup([[_b("↩ Отменить", f"d:{draft_id}:undo")]])
+def undo(public_id: str, draft_id: int) -> InlineKeyboardMarkup:
+    return _markup([[_b("↩ Отменить", f"{_prefix(draft_id, public_id)}:undo")]])
 
 
-def remind(person_id: int) -> InlineKeyboardMarkup:
-    return _markup([[_b("Напомнить (текст)", f"p:{person_id}:rem")]])
+def remind(public_id: str, person_id: int) -> InlineKeyboardMarkup:
+    return _markup([[_b("Напомнить (текст)", f"p:{public_id}:{person_id}:rem")]])
 
 
-def people(found: list[dict]) -> InlineKeyboardMarkup:
-    return _markup(_grid([_b(p["display_name"], f"p:{p['id']}:card") for p in found[:10]]))
+def people(public_id: str, found: list[dict]) -> InlineKeyboardMarkup:
+    return _markup(_grid([_b(p["display_name"], f"p:{public_id}:{p['id']}:card") for p in found[:10]]))
+
+
+def budgets(items: list[dict], active: str | None) -> InlineKeyboardMarkup:
+    """/budget: по кнопке на бюджет, активный отмечен."""
+    return _markup([[_b(("✓ " if b["id"] == active else "") + b["label"], f"b:{b['id']}")] for b in items[:40]])
 
 
 MENU_TEXT = "Абли Мани"

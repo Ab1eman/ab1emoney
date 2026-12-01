@@ -20,8 +20,6 @@ from aiogram.types import User
 
 from budget import bot_supervisor
 from budget.bot import main as bot_main
-from budget.db import Database
-from budget.services import bootstrap
 from corelib import make_config
 
 TOKENS = tuple(f"{number}:{'x' * 35}" for number in (111111, 222222, 333333))
@@ -85,10 +83,10 @@ def state(tmp_path):
     config = make_config(tmp_path)
     config.tg_bot_enabled, config.tg_bot_forced_off = True, False
     config.tg_bot_token, config.tg_allowed_user_ids, config.tg_webapp_url = TOKENS[0], frozenset({1}), ""
-    db = Database(config.db_path)
-    db.init()
-    bootstrap.ensure_defaults(db)
-    return types.SimpleNamespace(config=config, db=db)
+    from budget.api.app import build_hub
+
+    hub = build_hub(config)                # глобальной базы нет: бот берёт всё из app_state.access (B6)
+    return types.SimpleNamespace(config=config, access=hub)
 
 
 async def until(condition, seconds: float = 3.0) -> None:

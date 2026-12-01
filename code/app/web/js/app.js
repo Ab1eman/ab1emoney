@@ -10,6 +10,7 @@ import { loadMeta, S, onChange } from "./store.js";
 import { money, fmtTime, toInput, parseAmount } from "./format.js";
 import { installHScroll } from "./hscroll.js";
 import { installChartFx } from "./chartfx.js";
+import { initAccounts, readOnly, sidebarSwitcher, switcherRow, joinToken, renderJoin, renderSetupCode } from "./accounts.js";
 
 const TABS = [
   { r: "quick", label: "Ввод", icon: "plus", add: true },
@@ -27,6 +28,8 @@ const MORE = [
   { r: "import", label: "Импорт выписки", icon: "upload", sub: "PDF Симбанка, XLS Мбанка" },
   { r: "settings", label: "Настройки", icon: "settings", sub: "курс, копии, Excel" },
 ];
+// в бюджете «только просмотр» нет подсказок и импорта (ядро ответит 403 — не показываем)
+const moreList = () => MORE.filter(m => !(readOnly() && ["hints", "import"].includes(m.r)));
 const SCREENS = {
   quick: () => import("./screens/quick.js"),
   feed: () => import("./screens/feed.js"),
@@ -44,11 +47,12 @@ const SCREENS = {
   stats: () => import("./screens/stats.js"),
   telegram: () => import("./screens/telegram.js"),
   categories: () => import("./screens/categories.js"),
+  access: () => import("./screens/access.js"),
   setup: () => import("./screens/setup.js"),
   more: () => Promise.resolve({ mount: mountMore }),
 };
 const ROOT = new Set(TABS.map(t => t.r));
-const PARENT = { setup: "quick", telegram: "settings", categories: "settings", stats: "month", person: "people", mydebts: "people", plan: "more", calendar: "more", limits: "more", hints: "more", import: "more", settings: "more" };
+const PARENT = { setup: "quick", telegram: "settings", categories: "settings", access: "settings", stats: "month", person: "people", mydebts: "people", plan: "more", calendar: "more", limits: "more", hints: "more", import: "more", settings: "more" };
 const isDesktop = () => window.matchMedia("(min-width: 1280px)").matches; // правая панель — от 1280 (см. screens.css)
 
 let cur = { name: null, cleanup: null, token: 0 };
@@ -149,8 +153,10 @@ function back() {
 
 // ------------------------------------------------------------------ правая колонка (десктоп)
 async function syncAside(name) {
+  if (!$("#aside")) return; // страница приглашения / первого запуска — без колонок
   if (!isDesktop()) { asideCleanup?.(); asideCleanup = null; asideMode = null; $("#aside").innerHTML = ""; return; }
-  const want = name === "quick" ? "feed" : "quick";
+  // в бюджете «только просмотр» быстрого ввода нет — справа всегда лента
+  const want = name === "quick" || readOnly() ? "feed" : "quick";
   if (asideMode === want) return;
   asideCleanup?.(); asideMode = want;
   const host = document.createElement("div");
@@ -164,7 +170,8 @@ window.matchMedia("(min-width: 1280px)").addEventListener("change", () => syncAs
 function mountMore(el) {
   render(el, html`<header class="topbar"><h1>Ещё</h1><div class="topbar-actions"><span data-status></span></div></header>
     <div class="screen">
-      <div class="card list">${MORE.map(m => row({ lead: html`<span class="more-ico">${ico(m.icon, { size: 22 })}</span>`, title: m.label, sub: m.sub, act: "nav", attrs: `data-href="#/${m.r}"`, chevron: true }))}</div>
+      ${switcherRow() ? html`<div class="card list">${switcherRow()}</div>` : ""}
+      <div class="card list">${moreList().map(m => row({ lead: html`<span class="more-ico">${ico(m.icon, { size: 22 })}</span>`, title: m.label, sub: m.sub, act: "nav", attrs: `data-href="#/${m.r}"`, chevron: true }))}</div>
       <p class="muted" style="text-align:center;font-size:13px">Ab1emoney ${S.meta?.app_version || ""} · ${api.isMock() ? "моки" : "ядро"} · ${tg.active ? "Telegram" : "веб"}</p>
     </div>`);
   on(el, "click", "[data-href]", b => go(b.dataset.href));
@@ -349,9 +356,10 @@ function shell() {
   render(document.getElementById("app"), html`
     <aside class="sidebar" id="sidebar">
       <div class="brand"><img src="icons/icon.svg" alt="" width="34" height="34"><b>Ab1emoney</b></div>
+      ${sidebarSwitcher()}
       <nav>${TABS.map(t => html`<a class="side-link" href="#/${t.r}" data-r="${t.r}">${ico(t.icon, { size: 20 })}<span>${t.label}</span></a>`)}
         <div class="side-sep"></div>
-        ${MORE.map(t => html`<a class="side-link" href="#/${t.r}" data-r="${t.r}">${ico(t.icon, { size: 20 })}<span>${t.label}</span></a>`)}</nav>
+        ${moreList().map(t => html`<a class="side-link" href="#/${t.r}" data-r="${t.r}">${ico(t.icon, { size: 20 })}<span>${t.label}</span></a>`)}</nav>
       <div class="side-foot"><span data-status></span></div>
     </aside>
     <main class="main" id="main"></main>
@@ -380,6 +388,27 @@ async function boot() {
   if (location.hash.includes("tgWebAppData")) history.replaceState(null, "", location.pathname + location.search + "#/quick");
   applyThemePref();
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyThemePref);
+  // приглашение: {BASE}/join/<токен> — своя страница до входа (человека ещё может не быть в пользователях)
+  const inv = joinToken();
+  if (inv) { await renderJoin($("#app"), inv); return; }
+  // аккаунты (docs/accounts.md): кто я и какой бюджет открыт — до первого запроса данных (заголовок X-Budget-Id)
+  try { await initAccounts(); }
+  catch (e) {
+    if (e?.status === 403 && e.details?.reason === "setup_required") { await renderSetupCode($("#app")); return; }
+
+    if (e?.status === 403 && e.details?.reason === "not_invited") {
+      render($("#app"), html`<main class="main"><div class="screen" style="padding-top:40px">${empty({ emoji: "🔒", title: "Тебя ещё не пригласили", text: e.message || "Попроси ссылку у того, кто дал тебе адрес." })}</div></main>`);
+      return;
+    }
+  }
+  // пользователь есть, но ни одного бюджета ему сейчас не открыто (просмотр отозвали, своего нет) — не «нет связи»
+  if (S.me && !(S.me.budgets || []).length) {
+    render($("#app"), html`<main class="main"><div class="screen" style="padding-top:40px">${empty({ emoji: "🔒", title: "Тебе сейчас не открыт ни один бюджет", text: "Доступ к бюджету закрыли. Если это ошибка — напиши тому, кто тебя приглашал." })}</div></main>`);
+    return;
+  }
+  api.setWriteGuard(readOnly);
+  let roToastAt = 0;
+  document.addEventListener("budget:readonly", () => { if (Date.now() - roToastAt > 2500) { roToastAt = Date.now(); toast("Это чужой бюджет — тут только просмотр", { kind: "err" }); } });
   shell();
   installHScroll();
   installChartFx();
@@ -388,7 +417,9 @@ async function boot() {
   catch (e) {
     // 401 — не «нет связи»: в Telegram без данных запуска — открыть через кнопку бота; подпись устарела — переоткрыть
     const inTg = tg.launched || location.pathname.includes("/tg/");
-    const view = e?.status === 401
+    const view = e?.status === 403 && e.details?.reason === "budget_unavailable"
+      ? { emoji: "😵", title: "Бюджет сейчас недоступен", text: e.message || "Файл бюджета не открылся на сервере. Попробуй позже или открой другой бюджет." }
+      : e?.status === 401
       ? (e.code === "auth_invalid"
         ? { emoji: "🔒", title: "Подпись Telegram устарела", text: "Закройте приложение и откройте его заново кнопкой в чате бота." }
         : inTg
@@ -397,7 +428,8 @@ async function boot() {
       : { emoji: "📡", title: "Нет связи с сервером", text: api.isMock() ? "Моки не загрузились. Запусти сервер моков (contract.md §10.3)." : "И сохранённых данных пока нет. Проверь интернет и попробуйте ещё раз." };
     const d = e?.status === 401 && inTg ? tg.diag() : null;
     const diag = d ? html`<p class="boot-diag">Для поддержки: ${d.platform} · Telegram ${d.version} · скрипт: ${d.sdk} · WebApp: ${d.webApp ? "да" : "нет"} · initData: ${d.initData} · из адреса: ${d.fromLaunch} · hash: ${d.hashData ? "да" : "нет"} · сохранён: ${d.savedHash ? "да" : "нет"} · search: ${d.searchTg ? "да" : "нет"} · proxy: ${d.proxy ? "да" : "нет"} · ${d.path} · ${BUILD}</p>` : "";
-    render($("#main"), html`<div class="screen" style="padding-top:40px">${empty({ ...view, action: html`<button class="btn btn-primary" data-boot-retry>Повторить</button>${diag}` })}</div>`);
+    const sw = e?.details?.reason === "budget_unavailable" && (S.me?.budgets || []).length > 1 ? html`<button class="btn" data-budget-switch style="margin-top:8px">Сменить бюджет</button>` : "";
+    render($("#main"), html`<div class="screen" style="padding-top:40px">${empty({ ...view, action: html`<button class="btn btn-primary" data-boot-retry>Повторить</button>${sw}${diag}` })}</div>`);
     $("#main").querySelector("[data-boot-retry]")?.addEventListener("click", () => location.reload());
     if (tg.active) tg.haptic?.("error");
     // 401 при живом service worker старой сборки: он мог терять заголовок входа — новый SW заменяет его сразу,

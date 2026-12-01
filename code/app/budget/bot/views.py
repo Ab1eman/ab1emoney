@@ -18,8 +18,8 @@ HELP = """Пиши обычным текстом — я разберу и пок
 Примеры:
 350 кофе
 такси 280 карта
-дал Ишену 3000
-Ишен вернул 5000
+дал Саше 3000
+Саша вернул 5000
 +80000 зарплата
 Несколько записей — через «;» или с новой строки.
 
@@ -32,6 +32,21 @@ HELP = """Пиши обычным текстом — я разберу и пок
 /undo — отменить последнюю запись
 /rate — курс $ (/rate 87.5 — ручной, /rate auto — снова НБКР)
 /digest weekly | daily | off — сводка
+/budget — чей бюджет открыт
+/app — открыть приложение
+/help — эта справка"""
+
+VIEW_HELP = """Этот бюджет тебе открыт только на просмотр: записывать и менять в нём нельзя.
+
+Команды:
+/onhand — сколько будет на руках к концу месяца
+/month — расходы месяца по группам (/month 2026-11)
+/today — траты за сегодня
+/debts — кто сколько должен
+/person имя — коротко из досье
+/rate — курс $
+/digest now — сводка
+/budget — выбрать другой бюджет
 /app — открыть приложение
 /help — эта справка"""
 
@@ -280,7 +295,8 @@ def rate_text(conn: sqlite3.Connection) -> str:
 
 
 # ------------------------------------------------------------------ сводка
-def digest(conn: sqlite3.Connection, period: str) -> str:
+def digest(conn: sqlite3.Connection, period: str, *, with_hints: bool = True) -> str:
+    """with_hints=False — для просмотра чужого бюджета: подсказки видит только владелец (accounts.md §4)."""
     today = timeutil.today()
     first = today - timedelta(days=6 if period == "weekly" else 0)
     title = (f"Сводка за неделю {fmt.day(first)}–{fmt.day(today)}" if period == "weekly"
@@ -306,7 +322,8 @@ def digest(conn: sqlite3.Connection, period: str) -> str:
         for e in events[:8]:
             value = "" if e["amount_kgs"] is None else f" — {fmt.som_round(e['amount_kgs'])}"
             lines.append(f"• {fmt.day(e['date'])} {e['title']}{value}")
-    alerts = [h for h in hints.hints(conn)["items"] if h["level"] in ("warn", "alert")]
+    found = hints.hints(conn)["items"] if with_hints else []
+    alerts = [h for h in found if h["level"] in ("warn", "alert")]
     if alerts:
         lines += [""] + [f"⚠ {h['title']}: {h['text']}" for h in alerts[:5]]
     return "\n".join(lines)

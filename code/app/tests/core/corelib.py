@@ -56,8 +56,28 @@ def set_now():
     return lambda value: timeutil.set_clock(lambda: datetime.fromisoformat(value))
 
 
+def owner_scope():
+    """«Бюджет владельца» вне API: audit() и personal.json требуют контекст (то же, что tests/conftest.py)."""
+    from budget import personal, scope
+
+    return scope.use(scope.BudgetCtx(budget_id=0, public_id="btestownerbudg", name="тест", role="system", db=None,
+                                     folder=SEED, personal_file=personal.legacy_path()))
+
+
 def make_config(data_dir: Path, **extra) -> Config:
     return Config(data_dir=data_dir, extra_hosts=("testserver",), nbkr_auto=False, autobackup=False, **extra)
+
+
+def budget_db(client, public_id: str | None = None) -> Database:
+    """Файл бюджета приложения (на запись) — для проверок мимо API. Глобальной базы у приложения нет:
+    по умолчанию — бюджет первого админа (create_app(db=…) или созданный сам в режиме local)."""
+    from budget.access import budgets, users
+
+    hub = client.app.state.access
+    with hub.core.read() as conn:
+        if public_id is None:
+            public_id = budgets.default_for(conn, users.first_admin(conn)).public_id
+    return hub.registry.open(public_id, readonly=False)
 
 
 def load_seed(db: Database) -> None:
@@ -165,7 +185,8 @@ def seed_template(tmp_path_factory):
     path = tmp_path_factory.mktemp("seed") / "budget.sqlite"
     db = Database(path)
     db.init()
-    load_seed(db)
+    with owner_scope():                    # фикстура сессии: контекст теста сюда ещё не поставлен
+        load_seed(db)
     yield path
     shutil.rmtree(path.parent, ignore_errors=True)
 

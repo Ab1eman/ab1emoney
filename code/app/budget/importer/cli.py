@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .base import ImportPlan, UnsupportedFile
 from .detect import detect, parse, resolve
-from .matcher import CATEGORY_NAMES, plan_import
+from .matcher import category_names, plan_import
 from .seed_context import SEED_DIR, SeedStore
 
 TYPE_LABELS = {"expense": "Расход", "income": "Доход", "transfer": "Перевод между своими",
@@ -54,7 +54,7 @@ def format_plan(plan: ImportPlan, store: SeedStore, *, show_lines: bool = False)
     if show_lines:
         for l in fresh:
             p = l.proposal
-            category = CATEGORY_NAMES.get(codes.get(p.category_id, ""), "")
+            category = category_names().get(codes.get(p.category_id, ""), "")
             out.append("  " + " | ".join(filter(None, [
                 l.row.ts[:16].replace("T", " "), _money(l.row.amount), l.row.counterparty,
                 TYPE_LABELS.get(p.type, p.type), category, names.get(p.person_id), p.comment,
@@ -68,6 +68,17 @@ def format_plan(plan: ImportPlan, store: SeedStore, *, show_lines: bool = False)
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Разбор без базы (на seed-фикстурах): правила personal.json — прежнего общего файла, как у бюджета №1
+    после переноса (`BUDGET_PERSONAL_FILE` или data/personal.json). Контекст бюджета обязателен (accounts.md §1.6)."""
+    from budget import personal, scope
+
+    ctx = scope.BudgetCtx(budget_id=0, public_id="", name="import-statement", role="system", db=None,
+                          folder=personal.legacy_path().parent, channel="import", personal_file=personal.legacy_path())
+    with scope.use(ctx):
+        return _main(argv)
+
+
+def _main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(prog="python -m budget import-statement", description="Разбор банковской выписки")

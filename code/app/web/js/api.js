@@ -71,12 +71,58 @@ const qAll = () => idb("queue", "readonly", s => s.getAll());
 const qPut = it => idb("queue", "readwrite", s => s.put(it));
 const qDel = k => idb("queue", "readwrite", s => s.delete(k));
 
+// ------------------------------------------------------------------ бюджет (docs/accounts.md §2.5, §3.6)
+// Какой бюджет смотрим: public_id из GET /me, выбор хранится на устройстве. null — ядро без аккаунтов (или ещё не
+// выбрано): заголовка нет, ключи кэша — как раньше. Id объектов в разных бюджетах совпадают, поэтому всё, что
+// кэшируется (память, IndexedDB, очередь), помечается бюджетом.
+const BUDGET_KEY = "budget_current";
+let budgetId = localStorage.getItem(BUDGET_KEY) || null;
+export const currentBudget = () => budgetId;
+const bk = k => (budgetId ? `b:${budgetId}|` : "") + k;          // ключ кэша с бюджетом
+export function setBudget(id) {
+  const next = id || null;
+  if (next === budgetId) return false;
+  budgetId = next;
+  if (next) localStorage.setItem(BUDGET_KEY, next); else localStorage.removeItem(BUDGET_KEY);
+  mem.clear(); emit();
+  return true;
+}
+/** Стереть с устройства всё про бюджет (доступ закрыт): кэш ответов и неотправленные записи этого бюджета. */
+export async function purgeBudget(id) {
+  if (!id) return;
+  const pre = `b:${id}|`;
+  for (const k of [...mem.keys()]) if (k.startsWith(pre)) mem.delete(k);
+  await idb("cache", "readwrite", s => { const r = s.openCursor(); r.onsuccess = () => { const c = r.result; if (!c) return; if (String(c.key).includes(pre)) c.delete(); c.continue(); }; }).catch(() => {});
+  for (const it of await qAll().catch(() => [])) if (it.budget === id) await qDel(it.key).catch(() => {});
+  emit();
+}
+// бюджет «только просмотр»: записи данных не ставятся в очередь и не уходят (сервер всё равно ответит 403 read_only)
+let writeGuard = null;
+export function setWriteGuard(fn) { writeGuard = fn; }
+const NOT_BUDGET = /^(me|join|access|setup)(\/|$)/;              // вход и «Доступ» — не данные бюджета
+function guardWrite(path) {
+  if (writeGuard?.() && !NOT_BUDGET.test(path)) {
+    document.dispatchEvent(new CustomEvent("budget:readonly"));
+    throw new ApiError(403, { code: "forbidden", message: "Это чужой бюджет — тут только просмотр.", details: { reason: "read_only" } });
+  }
+}
+// доступ к бюджету закрыт (404 entity=budget) или человек не приглашён (403 not_invited) — экран решает, что делать
+const accessLostHandlers = new Set();
+export function onAccessLost(fn) { accessLostHandlers.add(fn); return () => accessLostHandlers.delete(fn); }
+function checkAccessLost(e, bid) {
+  const lost = (e.status === 404 && e.details?.entity === "budget") || (e.status === 403 && e.details?.reason === "not_invited");
+  if (lost) accessLostHandlers.forEach(f => { try { f(e, bid); } catch {} });
+}
+
 // ------------------------------------------------------------------ сеть
 function headers(extra = {}, json = true) {
   const h = { Accept: "application/json", ...extra };
   if (json) h["Content-Type"] = "application/json";
   const init = tg.initData();
   if (init) h["X-Telegram-Init-Data"] = init;
+  // бюджет: у записи из очереди — свой (с каким её сделали), у остальных — текущий
+  const bid = "X-Budget-Id" in extra ? extra["X-Budget-Id"] : budgetId;
+  if (bid) h["X-Budget-Id"] = bid; else delete h["X-Budget-Id"];
   return h;
 }
 async function net(method, url, { body, hdr = {}, form = null } = {}) {
@@ -93,8 +139,9 @@ async function net(method, url, { body, hdr = {}, form = null } = {}) {
   const ct = r.headers.get("content-type") || "";
   let data = null;
   if (r.status !== 204) data = ct.includes("json") ? await r.json().catch(() => null) : null;
-  if (!r.ok) throw new ApiError(r.status, data?.error || {});
-  return { status: r.status, data, replay: r.headers.get("Idempotent-Replay") === "true" };
+  if (!r.ok) { const e = new ApiError(r.status, data?.error || {}); checkAccessLost(e, "X-Budget-Id" in hdr ? hdr["X-Budget-Id"] : budgetId); throw e; }
+  // чужой бюджет (просмотр): сервер просит не хранить ответ на устройстве (контракт §3.6)
+  return { status: r.status, data, replay: r.headers.get("Idempotent-Replay") === "true", noCache: r.headers.get("X-Budget-Cache") === "no" };
 }
 const jsonCache = new Map();
 async function loadJson(url) {
@@ -131,13 +178,15 @@ const mem = new Map();
 /** @returns {Promise<any>} ответ JSON или бросает ApiError */
 export async function apiGet(path, query = {}, { fresh = false, ttl = 60000 } = {}) {
   const q = toQs(query);
-  const k = path + (q ? "?" + q : "");
+  const url = path + (q ? "?" + q : "");
+  const k = bk(url);                       // ключ кэша — с бюджетом (§3.6)
   const m = mem.get(k);
   if (!fresh && m && Date.now() - m.t < ttl) return m.data;
   try {
-    const data = isMock() ? await mockGet(path, q) : (await net("GET", `api/v1/${k}`)).data;
+    const r = isMock() ? { data: await mockGet(path, q), noCache: false } : await net("GET", `api/v1/${url}`);
+    const data = r.data;
     mem.set(k, { t: Date.now(), data });
-    idb("cache", "readwrite", s => s.put({ k: (isMock() ? "mock:" : "") + k, data, t: Date.now() })).catch(() => {});
+    if (!r.noCache) idb("cache", "readwrite", s => s.put({ k: (isMock() ? "mock:" : "") + k, data, t: Date.now() })).catch(() => {});
     if (!isMock()) setOnline(true);
     lastServeStale = false;
     return data;
@@ -150,7 +199,7 @@ export async function apiGet(path, query = {}, { fresh = false, ttl = 60000 } = 
   }
 }
 export function invalidate(...prefixes) {
-  for (const k of [...mem.keys()]) if (!prefixes.length || prefixes.some(p => k.startsWith(p))) mem.delete(k);
+  for (const k of [...mem.keys()]) if (!prefixes.length || prefixes.some(p => k.startsWith(bk(p)) || k.startsWith(p))) mem.delete(k);
 }
 
 // ------------------------------------------------------------------ моки GET
@@ -230,6 +279,7 @@ function sig(method, path, body) {
 }
 const DUP_MS = 4000;
 export async function apiSend(method, path, body, { idempotencyKey, label = "" } = {}) {
+  guardWrite(path);
   const key = idempotencyKey || body?.client_id || uuid();
   // двойное нажатие: то же действие с тем же телом за 4 с, ещё не отправленное, — второй раз не ставим
   const s = sig(method, path, body);
@@ -242,7 +292,7 @@ export async function apiSend(method, path, body, { idempotencyKey, label = "" }
     return { key: twin.key, done, duplicate: true };
   }
   const it = {
-    key, method, path, body: body ?? null, label, idem: !body?.client_id,
+    key, method, path, body: body ?? null, label, idem: !body?.client_id, budget: budgetId || undefined,
     created_at: new Date().toISOString(), seq: Date.now() * 1000 + (seq++ % 1000), tries: 0, state: "pending",
   };
   await qPut(it);
@@ -348,7 +398,7 @@ export async function flushQueue({ force = false } = {}) {
         flushingKey = it.key;
         try {
           const send = () => (isMock() ? mockWrite(it)
-            : net(it.method, `api/v1/${it.path}`, { body: it.body ?? undefined, hdr: it.idem ? { "Idempotency-Key": it.key } : {} }));
+            : net(it.method, `api/v1/${it.path}`, { body: it.body ?? undefined, hdr: { ...(it.idem ? { "Idempotency-Key": it.key } : {}), ...(it.budget ? { "X-Budget-Id": it.budget } : {}) } }));
           let resp;
           for (;;) {
             try { resp = await send(); break; }
@@ -403,10 +453,12 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) flus
 
 /** Сразу (не через очередь) — для действий, которым нужен ответ: разбор текста, загрузка файлов, напоминание. */
 export async function apiPost(path, body) {
+  guardWrite(path);
   if (isMock()) { const r = await mockWrite({ key: uuid(), method: "POST", path, body }); return r.data; }
   return (await net("POST", `api/v1/${path}`, { body })).data;
 }
 export async function apiUpload(method, path, file, fields = {}) {
+  guardWrite(path);
   const form = new FormData();
   form.append("file", file);
   Object.entries(fields).forEach(([k, v]) => v !== undefined && v !== null && form.append(k, v));
@@ -419,6 +471,8 @@ export async function apiUpload(method, path, file, fields = {}) {
 }
 /** Адрес файла (выгрузка, копия) — относительный; в моках файлов нет. */
 export function fileUrl(path) { return `api/v1/${path}`; }
+/** Заголовки для прямого fetch файла (Excel): вход Telegram и бюджет — как у обычных запросов. */
+export function authHeaders() { const h = headers({}, false); delete h.Accept; return h; }
 
 /** Сумма в тыйнах → "12 345" / "1 966,72" (деньги в API — целые минорные единицы, §4.1). */
 export function formatMoney(minor) { return fmtNum(minor); }
@@ -435,6 +489,7 @@ export { emit as refreshStatus };
 /** Сразу на сервер, мимо очереди: для секретов (токен бота не должен лечь ни в IndexedDB, ни в localStorage) и настроек,
  *  где нужен ответ сервера сейчас (статус бота). Без сети — ошибка «нет связи», ничего не сохраняется. */
 export async function apiDirect(method, path, body) {
+  if (method !== "GET") guardWrite(path);
   if (isMock()) throw new ApiError(501, { code: "not_implemented", message: "На моках недоступно — нужно ядро" });
   const r = await net(method, `api/v1/${path}`, { body });
   invalidate(path.split("/")[0]);

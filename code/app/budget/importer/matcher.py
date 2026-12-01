@@ -39,14 +39,21 @@ INCOME_WINDOW_DAYS = 3
 INCOME_AMOUNT_TOLERANCE = 0.10       # курс $ плавает
 INCOME_GUESS_TOLERANCE = 0.03
 
-CATEGORY_NAMES = {code: name for (_, name), code in C.BY_NAME.items()}
-CATEGORY_NAMES.update({"income.other": "Прочие доходы", "income.salary": "Зарплата",
-                       "income.micro": "Микропроекты", "income.family": "От семьи",
-                       "income.interest": "Проценты банка"})
-CATEGORY_NAMES.update(personal.get("category_names") or {})     # свои источники дохода — из personal.json
-# без personal.json названий группы «близкого человека» нет — нейтральные подписи
-CATEGORY_NAMES.setdefault(C.PARTNER_RENT, "Квартира")
-CATEGORY_NAMES.setdefault(C.PARTNER_OTHER, "Близкий человек — прочее")
+BASE_CATEGORY_NAMES = {code: name for (_, name), code in C.BY_NAME.items()}
+BASE_CATEGORY_NAMES.update({"income.other": "Прочие доходы", "income.salary": "Зарплата",
+                            "income.micro": "Микропроекты", "income.family": "От семьи",
+                            "income.interest": "Проценты банка"})
+
+
+def category_names() -> dict[str, str]:
+    """Подписи категорий по коду. personal.json — свой у бюджета, поэтому читается на каждый разбор (§1.6)."""
+    names = {code: name for (_, name), code in C.by_name().items()}
+    names.update(BASE_CATEGORY_NAMES)
+    names.update(personal.get("category_names") or {})          # свои источники дохода — из personal.json
+    # без personal.json названий группы «близкого человека» нет — нейтральные подписи
+    names.setdefault(C.PARTNER_RENT, "Квартира")
+    names.setdefault(C.PARTNER_OTHER, "Близкий человек — прочее")
+    return names
 
 
 # ------------------------------------------------------------------ мелочи
@@ -143,7 +150,7 @@ class _Planner:
                 for c in codes if c in self.ctx.category_ids]
 
     def category_name(self, code: str) -> str:
-        return self.ctx.category_names.get(self.ctx.category_ids.get(code)) or CATEGORY_NAMES.get(code, code)
+        return self.ctx.category_names.get(self.ctx.category_ids.get(code)) or category_names().get(code, code)
 
     def set_category(self, item: _Item, code: str | None) -> None:
         item.category_code = code

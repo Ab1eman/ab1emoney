@@ -6,13 +6,13 @@
 // (там SW активен, в отличие от iPhone) получал 401. Офлайн-копия данных — в IndexedDB (api.js), не здесь.
 // Моки (docs/fixtures, docs/examples) — сеть с запасным кэшем.
 // Записи (POST/PATCH/PUT/DELETE) НЕ трогаем: очередь — в api.js / IndexedDB.
-const VERSION = "budget-b3-v48"; // = BUILD в js/version.js
+const VERSION = "budget-b3-v52"; // = BUILD в js/version.js
 const SHELL = [
   "./", "index.html", "manifest.webmanifest", "styleguide.html",
   "css/app.css", "css/screens.css",
-  "js/app.js", "js/version.js", "js/hscroll.js", "js/chartfx.js", "js/breakdown.js", "js/api.js", "js/store.js", "js/ui.js", "js/format.js", "js/icons.js", "js/cats.js", "js/charts.js", "js/tg.js", "js/tg-early.js", "js/quickparse.js",
+  "js/app.js", "js/version.js", "js/hscroll.js", "js/chartfx.js", "js/breakdown.js", "js/api.js", "js/store.js", "js/ui.js", "js/format.js", "js/icons.js", "js/cats.js", "js/charts.js", "js/tg.js", "js/tg-early.js", "js/accounts.js", "js/quickparse.js",
   "js/screens/common.js", "js/screens/planforms.js", "js/screens/quick.js", "js/screens/feed.js", "js/screens/month.js", "js/screens/onhand.js",
-  "js/screens/people.js", "js/screens/person.js", "js/screens/plan.js", "js/screens/hints.js", "js/screens/import.js", "js/screens/settings.js", "js/screens/stats.js", "js/screens/sharelink.js", "js/screens/telegram.js", "js/screens/categories.js", "js/screens/setup.js",
+  "js/screens/people.js", "js/screens/person.js", "js/screens/plan.js", "js/screens/hints.js", "js/screens/import.js", "js/screens/settings.js", "js/screens/stats.js", "js/screens/sharelink.js", "js/screens/telegram.js", "js/screens/categories.js", "js/screens/access.js", "js/screens/setup.js",
   "icons/icon.svg", "icons/icon-192.png", "icons/icon-512.png", "icons/maskable-512.png", "icons/apple-touch-icon.png",
 ];
 
@@ -55,6 +55,7 @@ self.addEventListener("fetch", e => {
   if (url.origin !== location.origin) return; // telegram.org и прочее — мимо
   const p = url.pathname;
   if (p.includes("/s/") || p.includes("/share/")) return; // страница должника — без SW приложения (отзыв №24)
+  if (p.includes("/join/")) return; // приглашение: токен в адресе не должен попасть в кэш (ревью C1, B3-2)
   if (p.includes("/api/")) return; // API — мимо SW, запрос уходит как есть, с заголовками
   if (p.includes("/docs/fixtures/") || p.includes("/docs/examples/")) {
     e.respondWith(networkFirst(req, VERSION + "-data", 0));

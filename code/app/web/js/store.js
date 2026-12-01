@@ -55,16 +55,18 @@ export function accShort(a) {
 }
 
 // ------------------------------------------------------------------ последние выборы
+// ключи устройства — по бюджету (id объектов в разных бюджетах совпадают, §3.6); без аккаунтов — как раньше
+export const scopedKey = k => { const b = api.currentBudget(); return b ? `${k}@${b}` : k; };
 const LAST = "budget_last";
-export function last(key, def = null) { try { return JSON.parse(localStorage.getItem(LAST) || "{}")[key] ?? def; } catch { return def; } }
+export function last(key, def = null) { try { return JSON.parse(localStorage.getItem(scopedKey(LAST)) || "{}")[key] ?? def; } catch { return def; } }
 export function setLast(key, val) {
-  const o = JSON.parse(localStorage.getItem(LAST) || "{}"); o[key] = val; localStorage.setItem(LAST, JSON.stringify(o));
+  const o = JSON.parse(localStorage.getItem(scopedKey(LAST)) || "{}"); o[key] = val; localStorage.setItem(scopedKey(LAST), JSON.stringify(o));
 }
 /** Частота категорий (локально) — для сетки «8 частых». */
 export function bumpCat(id) { const f = last("catfreq", {}); f[id] = (f[id] || 0) + 1; setLast("catfreq", f); }
 
 // ------------------------------------------------------------------ оверлей
-const OVK = () => (api.isMock() ? "overlay_mock" : "overlay_real");
+const OVK = () => scopedKey(api.isMock() ? "overlay_mock" : "overlay_real");
 let OV = load();
 function load() { try { return JSON.parse(localStorage.getItem(OVK()) || "[]"); } catch { return []; } }
 function save() { localStorage.setItem(OVK(), JSON.stringify(OV)); changed(); }

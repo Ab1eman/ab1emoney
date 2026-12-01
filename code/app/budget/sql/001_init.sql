@@ -117,7 +117,7 @@ CREATE TABLE categories (
 CREATE TABLE people (
     id            INTEGER PRIMARY KEY,
     client_id     TEXT UNIQUE,
-    display_name  TEXT NOT NULL,            -- как владелец зовёт: 'Ишен'
+    display_name  TEXT NOT NULL,            -- как владелец зовёт: 'Бакыт'
     full_name     TEXT,                     -- как в листе долгов: 'Асанов Бакыт'
     relation      TEXT NOT NULL DEFAULT 'other'
                   CHECK (relation IN ('friend','family','partner','colleague','other')),

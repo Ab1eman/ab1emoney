@@ -67,7 +67,9 @@ def _partner_names() -> dict[tuple[str, str], str]:
     return {(group, p[k]): code for k, code in (("excel_rent", PARTNER_RENT), ("excel_other", PARTNER_OTHER)) if p.get(k)}
 
 
-BY_NAME.update(_partner_names())
+def by_name() -> dict[tuple[str, str], str]:
+    """BY_NAME + названия группы «близкого человека» из personal.json текущего бюджета (§1.6: не при импорте модуля)."""
+    return {**BY_NAME, **_partner_names()}
 
 # названия типов A → коды OpType
 TYPE_BY_NAME: dict[str, str] = {

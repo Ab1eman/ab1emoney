@@ -1,13 +1,16 @@
 """Общее для маршрутов: ответы по моделям контракта и запись с идемпотентностью (§5.1, §5.5)."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+from pathlib import Path
 from typing import Callable
 
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, TypeAdapter
 
-from budget import timeutil
+from budget import scope, timeutil
+from budget.scope import BudgetCtx
 from budget.services import common, idempotency, plan
 
 REPLAY_HEADER = "Idempotent-Replay"
@@ -30,8 +33,22 @@ def page(items: list, total: int | None = None) -> dict:
     return {"items": items, "next_cursor": None, "total": len(items) if total is None else total}
 
 
+def ctx_of(request: Request) -> BudgetCtx:
+    """Контекст бюджета, построенный политикой маршрута (budget.access.policy). Глобальной базы нет:
+    без контекста — ошибка программы (500 и строка в журнал), но никогда не «база по умолчанию»."""
+    ctx = getattr(request.state, "ctx", None)
+    if ctx is None:
+        raise RuntimeError("маршрут без контекста бюджета")
+    return ctx
+
+
 def db_of(request: Request):
-    return request.app.state.db
+    return ctx_of(request).db
+
+
+def folder_of(request: Request) -> Path:
+    """Папка бюджета: фото, импорты, выгрузки, копии (то, что раньше лежало прямо в DATA_DIR)."""
+    return ctx_of(request).folder
 
 
 def config_of(request: Request):
@@ -42,19 +59,41 @@ def actor_of(request: Request) -> str:
     return request.state.identity.actor
 
 
+PERSON_PRIVATE = {"phone": None, "telegram": None, "notes": None, "aliases": []}
+
+
+def _hide(data, contacts: bool):
+    """Чужой бюджет на чтение (accounts.md §3.2): фото людей не отдаются никому, кроме владельца;
+    viewer (решение мозга по ревью C1) не получает и контакты людей — телефон, Telegram, заметки, алиасы.
+    Человек в ответе узнаётся по display_name (PersonOut, PersonShort, DebtRow); долги, история, рейтинг остаются."""
+    if isinstance(data, dict):
+        person = contacts and "display_name" in data
+        return {k: (None if k == "photo_url" else PERSON_PRIVATE[k] if person and k in PERSON_PRIVATE
+                    else _hide(v, contacts)) for k, v in data.items()}
+    if isinstance(data, list):
+        return [_hide(v, contacts) for v in data]
+    return data
+
+
 def read(request: Request, fn: Callable):
-    with db_of(request).read() as conn:
-        return fn(conn)
+    ctx = ctx_of(request)
+    with scope.use(ctx), ctx.db.read() as conn:
+        data = fn(conn)
+    return _hide(data, contacts=ctx.role == "viewer") if ctx.readonly else data
 
 
 def ensure_months(request: Request, months: list[str]) -> None:
-    """Ожидания из планов доходов создаются при первом обращении к месяцу (§4.7)."""
-    db = db_of(request)
-    with db.read() as conn:
-        missing = plan.missing_plan_incomes(conn, months)
-    if missing:
-        with db.write() as conn:
-            plan.create_plan_incomes(conn, months)
+    """Ожидания из планов доходов создаются при первом обращении к месяцу (§4.7).
+    Для viewer/admin_view не делается (соединение только на чтение): это сделает фоновая задача или владелец."""
+    ctx = ctx_of(request)
+    if ctx.readonly:
+        return
+    with scope.use(ctx):
+        with ctx.db.read() as conn:
+            missing = plan.missing_plan_incomes(conn, months)
+        if missing:
+            with ctx.db.write() as conn:
+                plan.create_plan_incomes(conn, months)
 
 
 def _idempotency_key(request: Request, payload) -> str | None:
@@ -76,7 +115,8 @@ def write(request: Request, fn: Callable, *, model=None, body: BaseModel | None 
     path = request.url.path
     digest = idempotency.request_hash(request.method, path, payload) if key else ""
     replayed = False
-    with db_of(request).write() as conn:
+    ctx = ctx_of(request)
+    with scope.use(ctx), ctx.db.write() as conn:
         if key:
             hit = idempotency.lookup(conn, key, digest)
             if hit:
@@ -98,6 +138,29 @@ def write(request: Request, fn: Callable, *, model=None, body: BaseModel | None 
     if model is None:
         return Response(status_code=204, headers=headers)
     return JSONResponse(content, status_code=200 if replayed else status, headers=headers)
+
+
+@contextmanager
+def in_scope(request: Request):
+    """Сервис, который сам открывает транзакции (импорт, копия, курс), — в контексте бюджета запроса."""
+    ctx = ctx_of(request)
+    with scope.use(ctx):
+        yield ctx
+
+
+@contextmanager
+def writing(request: Request):
+    """Транзакция записи без идемпотентности (ответ с секретом, файлы) — в контексте бюджета запроса."""
+    ctx = ctx_of(request)
+    with scope.use(ctx), ctx.db.write() as conn:
+        yield conn
+
+
+@contextmanager
+def reading(request: Request):
+    ctx = ctx_of(request)
+    with scope.use(ctx), ctx.db.read() as conn:
+        yield conn
 
 
 def sent(body: BaseModel) -> dict:

@@ -5,7 +5,7 @@ import json
 import sqlite3
 from typing import Any, Callable, Iterable
 
-from budget import timeutil
+from budget import scope, timeutil
 from budget.errors import ApiError, ErrorCode
 
 ENTITY_RU = {
@@ -107,6 +107,11 @@ def diff_of(before: dict, changes: dict) -> dict:
 
 
 def audit(conn: sqlite3.Connection, actor: str, entity: str, ident: int, action: str, diff: dict | None = None) -> None:
-    conn.execute("INSERT INTO audit_log (ts, actor, entity, entity_id, action, diff) VALUES (?,?,?,?,?,?)",
+    """actor — канал (web/miniapp/bot/…), user_id — человек из контекста бюджета (accounts.md §3.4).
+
+    Вне контекста — исключение: запись без бюджета значит, что код пишет не туда (scope.NoBudgetContext).
+    """
+    user_id = scope.require("audit_log").user_id
+    conn.execute("INSERT INTO audit_log (ts, actor, entity, entity_id, action, diff, user_id) VALUES (?,?,?,?,?,?,?)",
                  (timeutil.now_ts(), actor, entity, ident, action,
-                  None if diff is None else json.dumps(diff, ensure_ascii=False)))
+                  None if diff is None else json.dumps(diff, ensure_ascii=False), user_id))

@@ -1,4 +1,8 @@
-"""Ежедневная или еженедельная сводка по settings.digest (§1.2). По умолчанию вс 21:00, выключается."""
+"""Ежедневная или еженедельная сводка по settings.digest (§1.2). По умолчанию вс 21:00, выключается.
+
+У каждого бюджета своя настройка и своя отметка об отправке; получает только владелец бюджета с Telegram
+(viewer и админ чужие сводки не получают, accounts.md §5).
+"""
 from __future__ import annotations
 
 import asyncio
@@ -52,31 +56,39 @@ def mark_sent(db, day: str) -> None:
         settings.put(conn, SENT_KEY, day)
 
 
-async def tick(bot, db, allowed: frozenset[int]) -> bool:
-    """Один проход: отправить всем разрешённым. → отправлено ли хоть кому-то."""
-    if not allowed:
-        return False
-    prepared = await asyncio.to_thread(prepare, db)
+async def tick(bot, hub, budget, chat_id: int) -> bool:
+    """Один бюджет: если пора — отправить владельцу. → отправлено ли."""
+    prepared = await asyncio.to_thread(hub.run_in, budget, prepare, budget.db)
     if not prepared:
         return False
     day, text = prepared
-    delivered = False
-    for user_id in sorted(allowed):
+    try:
+        for chunk in split_text(text):
+            await bot.send_message(chat_id, chunk)           # в личном чате chat_id = user_id
+    except Exception as exc:  # noqa: BLE001 — не нажал /start или нет сети
+        log.warning("сводка не ушла: %s", type(exc).__name__)
+        return False
+    await asyncio.to_thread(hub.run_in, budget, mark_sent, budget.db, day)
+    return True
+
+
+async def tick_all(bot, hub) -> int:
+    """Проход по всем бюджетам. Ошибка в одном не останавливает остальные. → сколько сводок ушло."""
+    sent = 0
+    for budget, chat_id in await asyncio.to_thread(hub.digest_targets):
         try:
-            for chunk in split_text(text):
-                await bot.send_message(user_id, chunk)     # в личном чате chat_id = user_id
-            delivered = True
-        except Exception as exc:  # noqa: BLE001 — не нажал /start или нет сети
-            log.warning("сводка не ушла: %s", type(exc).__name__)
-    if delivered:
-        await asyncio.to_thread(mark_sent, db, day)
-    return delivered
+            sent += await tick(bot, hub, budget, chat_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — в тексте ошибки бывают суммы и имена
+            log.error("сводка бюджета %s: %s", budget.public_id, type(exc).__name__)
+    return sent
 
 
-async def loop(bot, db, allowed: frozenset[int], pause: float = CHECK_SECONDS) -> None:
+async def loop(bot, hub, pause: float = CHECK_SECONDS) -> None:
     while True:
         try:
-            await tick(bot, db, allowed)
+            await tick_all(bot, hub)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001

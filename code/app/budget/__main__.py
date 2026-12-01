@@ -7,6 +7,9 @@ import-statement  — разбор выписки без интерфейса (B
 bot               — только бот, для отладки (B4)
 backup | restore  — резервная копия (§5.2)
 export-xlsx       — выгрузка в Excel (B5, §9)
+accounts          — аккаунты (docs/accounts.md): migrate — перенос базы до аккаунтов, rollback, list
+
+Команды, работающие с данными, берут один бюджет: --budget <public_id>, иначе бюджет первого админа.
 """
 from __future__ import annotations
 
@@ -18,9 +21,8 @@ import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from budget import money, timeutil
+from budget import money, scope, timeutil
 from budget.config import Config, ConfigError, keep_temp_inside, load_config
-from budget.db import Database
 
 
 def _utf8() -> None:
@@ -44,8 +46,10 @@ def cmd_serve(config: Config, args) -> int:
     if args.port:
         config.port = args.port
     app = create_app(config)
-    with app.state.db.read() as conn:
-        fresh = not conn.execute("SELECT 1 FROM operations LIMIT 1").fetchone()
+    fresh = True
+    for ctx in app.state.access.each_budget():
+        with ctx.db.read() as conn:
+            fresh = fresh and not conn.execute("SELECT 1 FROM operations LIMIT 1").fetchone()
     if fresh:
         print("Записей ещё нет: открой приложение, задай счета и остатки (бот — «Настройки → Телеграм»).",
               file=sys.stderr)
@@ -82,23 +86,67 @@ def cmd_upgrade(config: Config, args) -> int:
     if _port_busy(config.host, config.port):
         print(f"Порт {config.port} занят — похоже, сервер работает. Останови его и повтори.", file=sys.stderr)
         return 1
-    if not config.db_path.is_file():
-        print(f"Базы нет: {config.db_path}. Новую создаст сам сервер: python -m budget serve", file=sys.stderr)
+    if not config.core_path.is_file():
+        if config.legacy_db_path.is_file():
+            print("База ещё до аккаунтов. Сначала: python -m budget accounts migrate", file=sys.stderr)
+        else:
+            print("Данных нет. Новую установку создаст сам сервер: python -m budget serve", file=sys.stderr)
         return 1
-    db = Database(config.db_path)
-    made = backup.create(db, config.data_dir, args.keep)
-    print(f"• Копия до обновления: {config.backups_dir / made['name']} ({made['size']} байт)")
-    applied = db.init()
-    print(f"• Схема: {'применены миграции ' + ', '.join(map(str, applied)) if applied else 'уже новая'}.")
-    with db.write() as conn:
-        notes = (wave4.upgrade_data(conn) if wave4 else []) + places.seed(conn)
-        if filled := accounts.seed_text_aliases(conn):
-            notes.append(f"Слова счетов для строки ввода заполнены: {filled}.")
-        if icons := categories.seed_icons(conn):
-            notes.append(f"Значки категорий заданы: {icons}.")
-    for note in notes:
-        print("•", note)
+    hub = _hub(config)
+    for ctx in _selected(hub, args):
+        print(f"Бюджет {ctx.public_id} «{ctx.name}»:")
+        with scope.use(ctx):
+            made = backup.create(ctx.db, ctx.folder, args.keep)
+            print(f"• Копия до обновления: {ctx.folder / 'backups' / made['name']} ({made['size']} байт)")
+            applied = ctx.db.init()
+            print(f"• Схема: {'применены миграции ' + ', '.join(map(str, applied)) if applied else 'уже новая'}.")
+            with ctx.db.write() as conn:
+                notes = (wave4.upgrade_data(conn) if wave4 else []) + places.seed(conn)
+                if filled := accounts.seed_text_aliases(conn):
+                    notes.append(f"Слова счетов для строки ввода заполнены: {filled}.")
+                if icons := categories.seed_icons(conn):
+                    notes.append(f"Значки категорий заданы: {icons}.")
+        for note in notes:
+            print("•", note)
     return 0
+
+
+def _hub(config: Config):
+    """core.sqlite и бюджеты без запуска сервера (миграции core применяются)."""
+    from budget.access.hub import Hub
+
+    hub = Hub(config)
+    hub.core.init()
+    return hub
+
+
+def _selected(hub, args, *, one: bool = False) -> list:
+    """Бюджеты для команды: --budget <public_id> или (one=True) бюджет первого админа, иначе все рабочие."""
+    from budget.access import budgets, users
+
+    wanted = getattr(args, "budget", None)
+    with hub.core.read() as conn:
+        if wanted:
+            chosen = budgets.by_public_id(conn, wanted)
+            if chosen is None:
+                raise ConfigError(f"Нет бюджета {wanted}. Список: python -m budget accounts list")
+            items = [chosen]
+        elif one:
+            admin = users.first_admin(conn)
+            default = budgets.default_for(conn, admin) if admin else None
+            if default is None:
+                raise ConfigError("Нет ни одного бюджета. Запусти сервер: python -m budget serve")
+            items = [default]
+        else:
+            items = budgets.all_budgets(conn, "ok")
+    return [hub.owner_ctx(b, "system") for b in items]
+
+
+def _one(config: Config, args):
+    """Бюджет для команды, создавая core и бюджет админа при первом запуске (как сервер)."""
+    from budget.api.app import build_hub
+
+    return _selected(build_hub(config), args, one=True)[0]
 
 
 def cmd_migrate(config: Config, args) -> int:
@@ -109,14 +157,15 @@ def cmd_migrate(config: Config, args) -> int:
               "python -m budget serve.", file=sys.stderr)
         return 2
 
-    db = Database(config.db_path)
-    db.init()
+    ctx = _one(config, args)
+    db = ctx.db
     overrides = {"sheet_snapshot": args.sheet_snapshot, "owner_answers": not args.no_owner_answers,
                  "sync_sheet": args.sync_sheet}
     if args.no_labels:
         overrides["labels"] = None
     try:
-        result = initial.run(db, initial.sources_for(config, **overrides), dry_run=args.dry_run)
+        with scope.use(ctx):
+            result = initial.run(db, initial.sources_for(config, **overrides), dry_run=args.dry_run)
     except initial.MigrationError as exc:
         print(exc, file=sys.stderr)
         return 1
@@ -125,7 +174,8 @@ def cmd_migrate(config: Config, args) -> int:
     for note in result.notes:
         print("•", note, file=out)
     if not args.dry_run:
-        _load_rate(db, config, out)
+        with scope.use(ctx):
+            _load_rate(db, config, out)
     differences = initial.compare_with_expected(result.check)
     if differences:
         print("Цифры отличаются от эталона на 01.12.2026 (это нормально, если лист долгов с тех пор менялся "
@@ -143,7 +193,7 @@ def cmd_migrate(config: Config, args) -> int:
     return 0
 
 
-def _load_rate(db: Database, config: Config, out) -> None:
+def _load_rate(db, config: Config, out) -> None:
     """Сразу взять курс НБКР, чтобы первый же экран считался по нему. Нет сети — сервер возьмёт позже."""
     from budget.errors import ApiError
     from budget.services import rates
@@ -160,12 +210,12 @@ def _load_rate(db: Database, config: Config, out) -> None:
 def cmd_backup(config: Config, args) -> int:
     from budget.services import backup, settings
 
-    db = Database(config.db_path)
-    db.init()
-    with db.read() as conn:
-        keep = settings.get(conn, "backup_keep")
-    made = backup.create(db, config.data_dir, keep)
-    print(f"Копия: {config.backups_dir / made['name']} ({made['size']} байт)")
+    ctx = _one(config, args)
+    with scope.use(ctx):
+        with ctx.db.read() as conn:
+            keep = settings.get(conn, "backup_keep")
+        made = backup.create(ctx.db, ctx.folder, keep)
+    print(f"Копия бюджета {ctx.public_id}: {ctx.folder / 'backups' / made['name']} ({made['size']} байт)")
     return 0
 
 
@@ -175,11 +225,12 @@ def cmd_restore(config: Config, args) -> int:
     if _port_busy(config.host, config.port):
         print(f"Порт {config.port} занят — похоже, сервер работает. Останови его и повтори.", file=sys.stderr)
         return 1
+    ctx = _one(config, args)
     archive = Path(args.zip)
     if not archive.is_file():
-        archive = config.backups_dir / args.zip
+        archive = ctx.folder / "backups" / args.zip
     try:
-        done = backup.restore(archive, config.data_dir)
+        done = backup.restore(archive, ctx.folder)
     except backup.RestoreError as exc:
         print(exc, file=sys.stderr)
         return 1
@@ -190,8 +241,7 @@ def cmd_restore(config: Config, args) -> int:
 def cmd_export(config: Config, args) -> int:
     from budget.export.xlsx import build_workbook
 
-    db = Database(config.db_path)
-    db.init()
+    ctx = _one(config, args)
     for value in (args.month_from, args.month_to):
         if value:
             try:
@@ -203,10 +253,10 @@ def cmd_export(config: Config, args) -> int:
         print("Начало периода позже конца.", file=sys.stderr)
         return 1
     suffix = "-no-details" if args.no_details else ""
-    target = Path(args.out) if args.out else config.exports_dir / f"budget-{timeutil.today()}{suffix}.xlsx"
+    target = Path(args.out) if args.out else ctx.folder / "exports" / f"budget-{timeutil.today()}{suffix}.xlsx"
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
-        with db.read() as conn:
+        with scope.use(ctx), ctx.db.read() as conn:
             path = build_workbook(conn, args.month_from, args.month_to, target, today=timeutil.today(),
                                   bank_details=not args.no_details)
     except NotImplementedError:
@@ -226,12 +276,49 @@ def cmd_bot(config: Config, args) -> int:
         return 2
 
 
+def cmd_accounts(config: Config, args) -> int:
+    from budget.access import budgets, migrate_prod, users
+
+    if args.action in ("migrate", "rollback") and _port_busy(config.host, config.port):
+        print(f"Порт {config.port} занят — останови сервер (и бота) и повтори.", file=sys.stderr)
+        return 1
+    if args.action == "migrate":
+        try:
+            result = migrate_prod.migrate(config, admin_tg_id=args.admin_tg_id, admin_email=args.admin_email)
+        except migrate_prod.MigrationStop as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        for note in result.notes:
+            print("•", note)
+        if result.public_id:
+            print(f"Готово: бюджет {result.public_id}. Сверка совпала: {len(result.before['tables'])} таблиц, "
+                  f"{len(result.before['by_month'])} месяцев, {len(result.before['by_person'])} людей.")
+            print(json.dumps(result.after["control"], ensure_ascii=False))
+        return 0
+    if args.action == "rollback":
+        try:
+            notes = migrate_prod.rollback(config)
+        except migrate_prod.MigrationStop as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        for note in notes:
+            print("•", note)
+        return 0
+    hub = _hub(config)
+    with hub.core.read() as conn:
+        for b in budgets.all_budgets(conn):
+            owner = users.by_id(conn, budgets.owner_of(conn, b.id) or 0)
+            print(f"{b.public_id}  {b.status:16} {b.name} — {owner.name if owner else 'без владельца'}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="python -m budget", description="Ab1emoney — личный бюджет")
     sub = ap.add_subparsers(dest="command", required=True)
     p = sub.add_parser("upgrade", help="обновить рабочую базу (сервер остановлен); копия делается сама")
     p.add_argument("--keep", type=int, default=100, help="сколько обычных копий оставить")
     p.set_defaults(func=cmd_upgrade)
+    p.add_argument("--budget", help="только этот бюджет (public_id); без него — все")
     p = sub.add_parser("serve", help="запустить приложение")
     p.add_argument("--port", type=int)
     p.set_defaults(func=cmd_serve)
@@ -243,19 +330,29 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--sheet-snapshot", action="store_true", help="журнал долгов из снимка 01.12, а не из книги")
     p.add_argument("--no-labels", action="store_true", help="не брать разметку части A")
     p.add_argument("--no-owner-answers", action="store_true", help="без ответов владельца (часть 2)")
+    p.add_argument("--budget", help="бюджет (public_id); без него — бюджет первого админа")
     p.set_defaults(func=cmd_migrate)
     sub.add_parser("import-statement", help="разобрать выписку", add_help=False)
     sub.add_parser("bot", help="только бот (отладка)").set_defaults(func=cmd_bot)
-    sub.add_parser("backup", help="сделать резервную копию").set_defaults(func=cmd_backup)
-    p = sub.add_parser("restore", help="восстановить из копии (сервер должен быть остановлен)")
-    p.add_argument("zip", help="путь к копии или её имя из папки копий")
+    p = sub.add_parser("backup", help="сделать резервную копию бюджета")
+    p.add_argument("--budget", help="бюджет (public_id); без него — бюджет первого админа")
+    p.set_defaults(func=cmd_backup)
+    p = sub.add_parser("restore", help="восстановить бюджет из копии (сервер должен быть остановлен)")
+    p.add_argument("zip", help="путь к копии или её имя из папки копий бюджета")
+    p.add_argument("--budget", help="бюджет (public_id); без него — бюджет первого админа")
     p.set_defaults(func=cmd_restore)
     p = sub.add_parser("export-xlsx", help="выгрузить в Excel")
     p.add_argument("--from", dest="month_from")
     p.add_argument("--to", dest="month_to")
     p.add_argument("--out")
     p.add_argument("--no-details", action="store_true", help="без строк из банка и длинных номеров")
+    p.add_argument("--budget", help="бюджет (public_id); без него — бюджет первого админа")
     p.set_defaults(func=cmd_export)
+    p = sub.add_parser("accounts", help="аккаунты: перенос базы до аккаунтов, откат, список бюджетов")
+    p.add_argument("action", choices=("migrate", "rollback", "list"))
+    p.add_argument("--admin-tg-id", type=int, help="Telegram id владельца (если в настройках не ровно один)")
+    p.add_argument("--admin-email", help="почта владельца для входа через Cloudflare Access")
+    p.set_defaults(func=cmd_accounts)
     return ap
 
 

@@ -50,7 +50,8 @@ CREATE TABLE audit_log (
     entity     TEXT NOT NULL,               -- имя таблицы
     entity_id  INTEGER NOT NULL,
     action     TEXT NOT NULL CHECK (action IN ('create','update','delete','restore')),
-    diff       TEXT                         -- JSON {"поле": [было, стало]}
+    diff       TEXT,                        -- JSON {"поле": [было, стало]}
+    user_id    INTEGER                      -- кто (core.users.id, миграция 009); NULL — система и записи до аккаунтов
 );
 CREATE INDEX ix_audit_entity ON audit_log(entity, entity_id);
 
@@ -119,7 +120,7 @@ CREATE TABLE categories (
 CREATE TABLE people (
     id            INTEGER PRIMARY KEY,
     client_id     TEXT UNIQUE,
-    display_name  TEXT NOT NULL,            -- как владелец зовёт: 'Ишен'
+    display_name  TEXT NOT NULL,            -- как владелец зовёт: 'Бакыт'
     full_name     TEXT,                     -- как в листе долгов: 'Асанов Бакыт'
     relation      TEXT NOT NULL DEFAULT 'other'
                   CHECK (relation IN ('friend','family','partner','colleague','other')),

@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from budget.api.app import create_app
 from budget.services import categories, common
-from corelib import make_config
+from corelib import budget_db, make_config
 
 API = "/api/v1"
 
@@ -138,7 +138,7 @@ def test_deleted_operations_do_not_keep_a_category_alive(client):
     operation = spend(client, food["id"])
     call(client, "DELETE", f"/operations/{operation}")
     call(client, "DELETE", f"/categories/{food['id']}")
-    with client.app.state.db.read() as conn:
+    with budget_db(client).read() as conn:
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
     restored = call(client, "POST", f"/operations/{operation}/restore", status=200)
     assert restored["category_id"] is None and restored["status"] == "review"      # вернулась как «непонятная»
@@ -163,7 +163,7 @@ def test_used_category_needs_a_target_and_everything_moves_in_one_request(client
     call(client, "POST", "/obligations", {"title": "Платёж", "amount": 100, "currency": "KGS", "kind": "monthly",
                                           "day_of_month": 5, "category_id": source["id"]})
     call(client, "POST", "/limits", {"category_id": source["id"], "amount": 5000})
-    db = client.app.state.db
+    db = budget_db(client)
     with db.write() as conn:
         rule = common.insert(conn, "rules", {"priority": 10, "field": "any", "pattern": "кое-что",
                                              "direction": "any", "set_category_id": source["id"], "active": 1,
@@ -223,7 +223,7 @@ def test_expected_income_follows_the_merged_category(client, same_group):
     refused = error(client, "DELETE", f"/categories/{source['id']}", status=409)
     assert refused["details"]["usage"]["expected_incomes"] == 1
     call(client, "DELETE", f"/categories/{source['id']}?move_to={target['id']}")
-    with client.app.state.db.read() as conn:
+    with budget_db(client).read() as conn:
         from budget.services import plan
         row = common.row(conn, "SELECT * FROM expected_incomes WHERE id=?", (made["id"],))
         assert plan.income_category(conn, row) == target["id"]
@@ -253,7 +253,7 @@ def test_import_preview_survives_the_merge_and_speaks_the_users_names(client, mo
 
     source = new_category(client, new_group(client)["id"], "Временная")
     target = category(client, "other.other")
-    with client.app.state.db.write() as conn:
+    with budget_db(client).write() as conn:
         line = common.row(conn, "SELECT * FROM statement_lines WHERE import_id=?", (preview["id"],))
         raw = json.loads(line["raw"])
         raw["proposal"]["category_id"] = source["id"]
@@ -265,16 +265,16 @@ def test_import_preview_survives_the_merge_and_speaks_the_users_names(client, mo
     assert shown["proposed"]["category_id"] == target["id"]
     assert [(o["code"], o["label"]) for o in shown["question"]["options"]] == [(f"cat:{target['id']}", target["name"])]
     call(client, "POST", f"/imports/{preview['id']}/commit", status=200)
-    with client.app.state.db.read() as conn:
+    with budget_db(client).read() as conn:
         assert [r[0] for r in conn.execute("SELECT category_id FROM operations")] == [target["id"]]
 
 
 def test_deleting_the_partner_group_drops_its_person_link(client):
-    with client.app.state.db.write() as conn:
+    with budget_db(client).write() as conn:
         ident = common.insert(conn, "category_groups", {"code": "pair", "name": "Вдвоём", "kind": "expense"})
         conn.execute("INSERT INTO settings (key, value, updated_at) VALUES ('group_people', ?, '2026-12-01') "
                      "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (json.dumps({"pair": 5, "other": 7}),))
     call(client, "DELETE", f"/category-groups/{ident}")
-    with client.app.state.db.read() as conn:
+    with budget_db(client).read() as conn:
         assert json.loads(conn.execute("SELECT value FROM settings WHERE key='group_people'").fetchone()[0]) == {
             "other": 7}

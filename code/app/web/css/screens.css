@@ -579,3 +579,25 @@ body[data-route="setup"] .tabbar { display: none; }
 .dossier-head h2 { overflow-wrap: anywhere; }
 .share-btn { white-space: normal; overflow-wrap: anywhere; height: auto; min-height: 44px; padding-block: 8px; text-align: center; line-height: 1.25; }
 .sheet-body { overflow-wrap: anywhere; }
+
+/* аккаунты (docs/accounts.md §3.6, §4): плашка «только просмотр», переключатель бюджета */
+.ro-bar { display: flex; align-items: center; gap: 8px; width: calc(100% - 2 * var(--pad, 16px)); margin: 0 var(--pad, 16px) 6px; padding: 8px 12px;
+  border-radius: 12px; background: var(--warn-soft, rgba(214, 164, 63, .14)); color: var(--text); font-size: 13.5px; text-align: left; }
+.ro-bar > span:nth-child(2) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ro-bar-act { flex: none; color: var(--accent); font-weight: 650; }
+.budget-pill { display: flex; align-items: center; gap: 8px; width: 100%; margin: 2px 0 8px; padding: 8px 12px; border-radius: 12px;
+  background: var(--surface-2); color: var(--text-2); font-size: 13.5px; font-weight: 650; text-align: left; }
+.budget-pill > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.budget-pill.ro { background: var(--warn-soft, rgba(214, 164, 63, .14)); color: var(--text); }
+/* в режиме просмотра кнопок записи не показываем (сервер и так откажет) */
+.ro .fc-add, .ro [data-act="add"], .ro .tab-add .tab-pill { display: none; }
+
+/* счёт в «Перевод» / «Отложил» — с «…» (подпись в своём span: у текста во flex-колонке многоточия не бывает) */
+.pick-name { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* режим просмотра чужого бюджета: действия записи и владельца (ссылка должнику, фото, напоминание) не показываем */
+.ro .dossier-actions, .ro .share-btn, .ro .avatar-btn .cam, .ro button.link-btn, .ro .fc-item .check-btn, .ro [data-act="promise"], .ro [data-act="kept"], .ro [data-act="broken"] { display: none !important; }
+/* страница приглашения и первый запуск (аккаунты) */
+.join-card { display: flex; flex-direction: column; gap: 12px; }
+.join-card h2 { font-size: 22px; font-weight: 780; letter-spacing: -.02em; overflow-wrap: anywhere; }
+.join-ico { width: 52px; height: 52px; border-radius: 16px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); }
+.join-screen { max-width: 520px; margin: 0 auto; }

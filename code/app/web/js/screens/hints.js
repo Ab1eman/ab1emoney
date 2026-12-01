@@ -4,6 +4,7 @@ import { money } from "../format.js";
 import { glyph } from "../icons.js";
 import { apiGet } from "../api.js";
 import { topbar } from "./common.js";
+import { scopedKey } from "../store.js";
 
 const EMOJI = { credit_fee: "percent", duplicate_subscription: "repeat", limit: "target", obligation_due: "calendar", promise_due: "handCoins", promise_overdue: "clock", review_pending: "help", rate_manual: "coins", backup_old: "archive" };
 const ACTION = {
@@ -11,7 +12,8 @@ const ACTION = {
   limit: ["Лимиты", "#/limits"], obligation_due: ["План", "#/plan"], promise_due: ["Кто вернёт", "#/people"], promise_overdue: ["Кто просрочил", "#/people"],
   review_pending: ["Разобрать", "#/feed?status=review"], rate_manual: ["Курс", "#/onhand"], backup_old: ["Сделать копию", "#/settings"],
 };
-const DISMISS = "budget_hints_hidden";
+const DISMISS_BASE = "budget_hints_hidden";
+const DISMISS = scopedKey(DISMISS_BASE);
 
 export async function mount(el, params, ctx) {
   let items = null, err = null;

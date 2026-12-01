@@ -31,11 +31,17 @@ def _out(row: dict, token: str | None = None) -> dict:
             "last_viewed_at": row["last_opened_at"], "views": row["views"]}
 
 
-def create(conn: sqlite3.Connection, person_id: int, days: int, note: str | None, actor: str) -> dict:
+def new_token() -> str:
+    return secrets.token_urlsafe(32)
+
+
+def create(conn: sqlite3.Connection, person_id: int, days: int, note: str | None, actor: str,
+           token: str | None = None) -> dict:
+    """token — заранее созданный (маршрут сначала записывает его хэш в core.share_routes, accounts.md §3.5)."""
     person = people.get(conn, person_id)
     if person["is_archived"]:
         raise common.invalid({"person_id": "человек в архиве"})
-    token = secrets.token_urlsafe(32)
+    token = token or new_token()
     created = timeutil.now()
     ident = common.insert(conn, "share_links", {
         "person_id": person_id, "token_hash": token_hash(token), "note": note,
