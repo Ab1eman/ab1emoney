@@ -1,6 +1,10 @@
 #!/bin/sh
-# Ежедневная копия базы Ab1emoney: SQLite .backup (согласованная копия при работающем приложении) + фото и personal.json.
-# Ставится в /usr/local/sbin/ab1emoney-backup, запускается ab1emoney-backup.timer. Хранит 14 последних архивов.
+# Ежедневная копия данных Ab1emoney. Понимает обе раскладки папки данных:
+#   старая — DATA/budget.sqlite (+ photos/, personal.json);
+#   с аккаунтами — DATA/core.sqlite и DATA/budgets/<id>/budget.sqlite (+ photos/, imports/, personal.json в папке бюджета).
+# Каждая база — согласованной копией SQLite .backup (приложение может работать) и PRAGMA integrity_check;
+# если хоть одна не «ok» или баз нет вовсе — архива нет, код выхода ≠ 0 (таймер покажет сбой).
+# secrets.json (токен бота) в архив не входит. Ставится в /usr/local/sbin/ab1emoney-backup, запускает ab1emoney-backup.timer.
 set -eu
 DATA=${AB1EMONEY_DATA:-/opt/ab1emoney/data}
 DEST=${AB1EMONEY_BACKUPS:-/var/backups/ab1emoney}
@@ -11,18 +15,45 @@ trap 'rm -rf "$WORK"' EXIT
 
 umask 077
 mkdir -p "$DEST"
-python3 - "$DATA/budget.sqlite" "$WORK/budget.sqlite" <<'PY'
-import sqlite3, sys
-src = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
-dst = sqlite3.connect(sys.argv[2])
-src.backup(dst)
-ok = dst.execute("PRAGMA integrity_check").fetchone()[0]
-dst.close(); src.close()
-if ok != "ok":
-    sys.exit(f"integrity_check: {ok}")
+python3 - "$DATA" "$WORK" <<'PY'
+import shutil, sqlite3, sys
+from pathlib import Path
+
+data, work = Path(sys.argv[1]), Path(sys.argv[2])
+dbs = [p for p in [data / "core.sqlite", data / "budget.sqlite"] if p.is_file()]
+dbs += sorted((data / "budgets").glob("*/budget.sqlite")) if (data / "budgets").is_dir() else []
+if not dbs:
+    sys.exit(f"нет ни одной базы в {data}")
+manifest = []
+for src_path in dbs:
+    rel = src_path.relative_to(data)
+    dst_path = work / rel
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    src = sqlite3.connect(f"file:{src_path}?mode=ro", uri=True)
+    dst = sqlite3.connect(dst_path)
+    src.backup(dst)
+    ok = dst.execute("PRAGMA integrity_check").fetchone()[0]
+    dst.close(); src.close()
+    if ok != "ok":
+        sys.exit(f"integrity_check {rel}: {ok}")
+    manifest.append(f"{rel}\tok")
+
+def copy_tree(rel):
+    src = data / rel
+    if src.is_dir():
+        shutil.copytree(src, work / rel, dirs_exist_ok=True)
+    elif src.is_file():
+        (work / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, work / rel)
+
+for rel in ("photos", "personal.json"):                       # старая раскладка
+    copy_tree(Path(rel))
+for budget in sorted((data / "budgets").glob("*/")) if (data / "budgets").is_dir() else []:
+    for rel in ("photos", "imports", "personal.json"):         # папка бюджета (без копий и выгрузок — их можно пересобрать)
+        copy_tree(budget.relative_to(data) / rel)
+(work / "MANIFEST.txt").write_text("\n".join(manifest) + "\n", encoding="utf-8")
+print("баз:", len(dbs))
 PY
-[ -d "$DATA/photos" ] && cp -a "$DATA/photos" "$WORK/photos"
-[ -f "$DATA/personal.json" ] && cp -a "$DATA/personal.json" "$WORK/personal.json"
 tar -C "$WORK" -czf "$DEST/ab1emoney-$STAMP.tar.gz.part" .
 mv "$DEST/ab1emoney-$STAMP.tar.gz.part" "$DEST/ab1emoney-$STAMP.tar.gz"
 sha256sum "$DEST/ab1emoney-$STAMP.tar.gz" | sed "s#  $DEST/#  #" > "$DEST/ab1emoney-$STAMP.tar.gz.sha256"

@@ -45,9 +45,11 @@ sudo install -m 644 ab1emoney-backup.service ab1emoney-backup.timer /etc/systemd
 sudo systemctl daemon-reload && sudo systemctl enable --now ab1emoney-backup.timer
 sudo systemctl start ab1emoney-backup.service && ls /var/backups/ab1emoney
 ```
-Папку данных задаёт `AB1EMONEY_DATA` (по умолчанию `/opt/ab1emoney/data`). Скрипт делает согласованную копию SQLite
-(`.backup` + `integrity_check`), добавляет фото и `personal.json`, хранит 14 последних. `secrets.json` (токен бота,
-введённый в приложении) в копии не входит — держите токен и в `.env` или введите заново после восстановления.
+Папку данных задаёт `AB1EMONEY_DATA` (по умолчанию `/opt/ab1emoney/data`). Скрипт делает согласованную копию каждой
+базы SQLite (`.backup` + `integrity_check`): `core.sqlite` и `budgets/*/budget.sqlite` (или `budget.sqlite` старой
+раскладки), добавляет фото, загруженные выписки и `personal.json` бюджетов, пишет `MANIFEST.txt`, хранит 14 последних.
+Если какая-то база не прошла проверку или баз нет — архива нет, код выхода ≠ 0. `secrets.json` (токен бота, введённый
+в приложении) в копии не входит — держите токен и в `.env` или введите заново после восстановления.
 Копируйте архивы и на другой компьютер.
 
 ## 5. Обновление
