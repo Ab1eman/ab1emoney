@@ -92,17 +92,7 @@ export async function mount(el, params, ctx) {
     return usd;
   }
 
-  // широкий экран (≥1024, не панель): все категории сразу, по группам с подзаголовками, без «Ещё»
-  function gridCatsAll() {
-    const groups = st.type === "income" ? [incomeGroup()].filter(Boolean) : expenseGroups().filter(g => !g.is_archived);
-    return html`<div class="qcats-all">${groups.map(g => {
-      const cs = (g.categories || []).filter(c => !c.is_archived);
-      if (!cs.length) return "";
-      return html`<div class="qgroup"><div class="qgroup-h">${g.name}</div><div class="qgrid all">${cs.map(c => html`<button type="button" class="qcell ${st.cat === c.id ? "on" : ""}" data-cat="${c.id}" style="--c:${groupColor(g.code, g.color)}">${catIco(c.code, g.code, { size: 32 })}<span>${shortCat(c.name)}</span></button>`)}</div></div>`;
-    })}</div>`;
-  }
   function gridCats() {
-    if (wide()) return gridCatsAll();
     const kind = st.type === "income" ? "income" : "expense";
     let ids = kind === "income" ? (incomeGroup()?.categories || []).map(c => c.id) : cats.filter(id => S.catGroup.get(id)?.kind === "expense");
     ids = ids.slice(0, 9);
@@ -157,9 +147,8 @@ export async function mount(el, params, ctx) {
     const a = acc();
     return html`
       ${panel ? "" : topbar({ title: "Ввод", actions: html`<button class="icon-btn" data-act="mode" aria-label="Написать текстом">${ico(st.mode === "text" ? "keyboard" : "text")}</button><a class="icon-btn" href="#/more" aria-label="Ещё">${ico("grid")}</a>` })}
-      <div class="screen quick ${panel ? "panel" : ""} ${!panel && st.mode !== "text" ? (wide() ? "desk" : "fit") : ""}">
+      <div class="screen quick ${panel ? "panel" : ""} ${!panel && st.mode !== "text" ? "fit" : ""}">
         ${panel ? html`<div class="panel-head"><b>Быстрый ввод</b><button class="icon-btn" data-act="mode">${ico(st.mode === "text" ? "keyboard" : "text")}</button></div>` : ""}
-        ${wide() && st.mode !== "text" ? html`<div class="q-left">` : ""}
         <div class="chips type-row ${wide() ? "wrap" : ""}">${TYPES.map(x => chip(x.label, { on: st.type === x.t, act: "type", val: x.t, cls: "accent" }))}</div>
         ${st.mode === "text" ? textMode() : html`
           ${templatesRow()}
@@ -174,8 +163,8 @@ export async function mount(el, params, ctx) {
             </div>
             <div class="amount-hint">${hint()}</div>
           </div>
-          ${wide() ? html`<div class="q-scroll">` : ""}${needCat() ? gridCats() : needPerson() ? gridPeople() : st.type === "found" ? gridFound() : gridTransfer()}${wide() ? html`</div>` : ""}
-          ${wide() ? html`</div><div class="q-right">${keypadHtml({ saveLabel: "Сохранить" })}</div>` : keypadHtml({ saveLabel: "Сохранить" })}
+          ${needCat() ? gridCats() : needPerson() ? gridPeople() : st.type === "found" ? gridFound() : gridTransfer()}
+          ${keypadHtml({ saveLabel: "Сохранить" })}
         `}
       </div>
       ${panel ? "" : html`<div class="screen quick-today"><div data-today></div></div>`}`;

@@ -461,41 +461,10 @@ body[data-route="setup"] .tabbar { display: none; }
 .setup-title { overflow-wrap: anywhere; line-height: 1.2; }
 .photo-pick { display: flex; flex-direction: column; gap: 8px; }
 
-/* ---------- «Ввод» на широком экране (≥1024): две колонки, все категории по группам, без «Ещё» и горизонтальной прокрутки ---------- */
+/* ---------- «Ввод» на компьютере (≥1024): прежняя одна колонка; ряды типов и шаблонов — переносом строк, целиком видны ---------- */
 @media (min-width: 1024px) {
-  .screen.quick.desk { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 360px); gap: 22px; align-items: stretch;
-    height: var(--quick-h, calc(100vh - 64px)); min-height: 400px; overflow: hidden; padding-bottom: 14px; }
-  body[data-route="quick"] .main .quick.desk { max-width: none; }
-  body[data-route="quick"] .main { max-width: 1180px; } /* «Ввод» на компьютере шире остальных экранов: две колонки */
-  .desk .q-left { display: flex; flex-direction: column; gap: 10px; min-height: 0; min-width: 0; }
-  .desk .q-left > * { flex: 0 0 auto; }
-  .desk .q-scroll { flex: 1 1 0; min-height: 90px; overflow-y: auto; overscroll-behavior: contain; padding: 0 4px 4px 0; }
-  .desk .q-right { display: flex; flex-direction: column; justify-content: flex-end; min-height: 0; }
-  .desk .q-right .keypad { flex: 1 1 0; max-height: 400px; min-height: 0; grid-template-rows: repeat(4, minmax(38px, 1fr)); }
-  .desk .key { min-height: 0; }
-  .desk .chips.wrap { flex-wrap: wrap; overflow: visible; }
-  .desk .amount-box { padding: 2px 0; }
-  .desk .amount-line { min-height: 48px; }
-  .desk .amount-val { font-size: 44px; }
-  .desk .amount-hint { min-height: 0; }
-  /* группы плиткой: по нескольку в ряд, внутри — компактная сетка категорий */
-  .qcats-all { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 8px 12px; align-items: start; }
-  .qgroup { background: var(--surface); border-radius: 14px; padding: 6px 6px 4px; }
-  .qgroup-h { font-size: 11px; font-weight: 700; color: var(--text-3); text-transform: uppercase; letter-spacing: .05em; margin: 2px 6px 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .qgrid.all { grid-template-columns: repeat(auto-fill, minmax(58px, 1fr)); gap: 0; }
-  .desk .qcell { min-height: 56px; padding: 3px 1px 2px; font-size: 11px; }
-  .desk .qgrid.all .cat-ico { --s: 32px !important; }
-}
-/* «Ввод» на компьютере: до 1600 px правую панель «Лента» прячем — вводу нужна ширина (лента — во вкладке и в «сегодня» ниже);
-   с 1600 px панель на месте, а «сегодня» под вводом не нужен */
-@media (min-width: 1280px) and (max-width: 1599px) {
-  body[data-route="quick"] .app { grid-template-columns: 236px minmax(0, 1fr); }
-  body[data-route="quick"] .aside { display: none; }
-}
-@media (min-width: 1600px) { body[data-route="quick"] .quick-today { display: none; } }
-@media (min-width: 1024px) {
-  .desk .chips.wrap { gap: 6px; }
-  .desk .chips.wrap .chip { min-height: 34px; padding: 0 12px; font-size: 14px; }
+  .screen.quick .chips.wrap { flex-wrap: wrap; overflow: visible; gap: 6px; margin: 0; padding-inline: 0; }
+  .screen.quick .chips.wrap .chip { min-height: 34px; padding: 0 12px; font-size: 14px; flex: 0 0 auto; }
 }
 
 /* «На руках»: доход уже пришёл — не галочка «учитывать», а отметка «пришло» */
