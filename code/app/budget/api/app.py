@@ -30,7 +30,7 @@ from budget.bot_supervisor import BotSupervisor
 from budget.config import Config, is_loopback, load_config
 from budget.db import Database
 from budget.errors import ERROR_STATUS, ApiError, ErrorCode
-from budget.services import (accounts, backup, bootstrap, debts, idempotency, imports, rates, settings,
+from budget.services import (accounts, backup, bootstrap, categories, debts, idempotency, imports, rates, settings,
                              telegram_settings)
 
 log = logging.getLogger("budget.api")
@@ -164,6 +164,7 @@ def create_app(config: Config | None = None, *, db: Database | None = None,
     bootstrap.ensure_defaults(db)                 # только на совсем пустой базе
     with db.write() as conn:                      # «как называю в тексте» из прежней версии — один раз
         accounts.seed_text_aliases(conn)
+        categories.seed_icons(conn)
     telegram_settings.apply(config, db)           # заданное в приложении главнее .env
 
     app = FastAPI(title="Ab1emoney", version=__version__, docs_url=None, redoc_url=None, openapi_url=None,

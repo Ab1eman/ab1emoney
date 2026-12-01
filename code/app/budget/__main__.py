@@ -72,7 +72,7 @@ def _file_log(path: Path) -> None:
 
 def cmd_upgrade(config: Config, args) -> int:
     """Работающая база → новая схема и общие правила. Сначала резервная копия."""
-    from budget.services import accounts, backup, places
+    from budget.services import accounts, backup, categories, places
 
     try:                                    # разовые правки прежней установки: в репозиторий не входят
         from budget.migrate import wave4
@@ -94,6 +94,8 @@ def cmd_upgrade(config: Config, args) -> int:
         notes = (wave4.upgrade_data(conn) if wave4 else []) + places.seed(conn)
         if filled := accounts.seed_text_aliases(conn):
             notes.append(f"Слова счетов для строки ввода заполнены: {filled}.")
+        if icons := categories.seed_icons(conn):
+            notes.append(f"Значки категорий заданы: {icons}.")
     for note in notes:
         print("•", note)
     return 0

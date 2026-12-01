@@ -111,7 +111,8 @@ CREATE TABLE categories (
     hint         TEXT,                      -- что сюда попадает
     in_avg       INTEGER,                   -- NULL = как у группы
     sort         INTEGER NOT NULL DEFAULT 0,
-    is_archived  INTEGER NOT NULL DEFAULT 0
+    is_archived  INTEGER NOT NULL DEFAULT 0,
+    icon         TEXT                       -- свой значок (миграция 008); NULL/'' — значок группы
 );
 
 -- ---------------------------------------------------------------- люди

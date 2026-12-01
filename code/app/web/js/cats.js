@@ -57,12 +57,29 @@ const NAME_ICON = [[/квартир|аренд|жиль/, "home"], [/зарпл�
   [/курс|обучен|академ|школ|academy|school|course/, "graduation"], [/подработ|проект|фриланс/, "puzzle"],
   [/(^|[^а-яa-z])(ии|ai)([^а-яa-z]|$)|нейросет|ассистент|чат-?бот/, "bot"], [/диск|облак|хранилищ|бэкап|резервн|хостинг|сервер|домен/, "cloud"],
   [/игр|гейм|game/, "gamepad"], [/кино|фильм|сериал|видео|стрим/, "ticket"], [/связь|интернет|мобильн/, "smartphone"]];
-export function registerMeta(groups = []) {
+export function registerMeta(groups = [], iconList = null) {
+  if (Array.isArray(iconList) && iconList.length) { CHOICES = iconList; CHOICE_SET = new Set(iconList); }
   META_GROUP.clear(); META_CAT.clear();
   groups.forEach(g => { META_GROUP.set(g.code, g); (g.categories || []).forEach(c => META_CAT.set(c.code, { ...c, group: g })); });
 }
 export function groupColor(code, fallback) { return GROUP_COLORS[code] || fallback || META_GROUP.get(code)?.color || "#8E98A6"; }
+/** Значки, которые можно выбрать категории: список ядра (meta.category_icons — сверен с icons.js тестом ядра);
+ *  если ядро старое и списка нет — этот запасной. */
+const FALLBACK_CHOICES = ["utensils", "coffee", "cart", "gift", "bus", "car", "plane", "home", "users", "user", "heart", "pill",
+  "stethoscope", "scissors", "shirt", "bag", "laptop", "monitor", "smartphone", "phone", "bot", "gamepad",
+  "ticket", "cloud", "graduation", "landmark", "bank", "card", "banknote", "coins", "wallet", "wallet2",
+  "handCoins", "piggy", "percent", "receipt", "briefcase", "puzzle", "trend", "chart", "target", "zap",
+  "star", "sparkle", "shield", "lock", "clock", "calendar", "bell", "bulb", "camera", "file", "folder",
+  "archive", "inbox", "send", "repeat", "leaf", "box", "found", "help", "sun", "moon"];
+let CHOICES = FALLBACK_CHOICES, CHOICE_SET = new Set(CHOICES);
+export function iconChoices() { return CHOICES; }
+/** Значок категории: свой (categories.icon, главнее всего) → по умолчанию. */
 export function catIconName(code) {
+  const own = code && META_CAT.get(code)?.icon;
+  return own && CHOICE_SET.has(own) ? own : catDefaultIcon(code);
+}
+/** Значок «по умолчанию» (когда свой не выбран): по коду дерева, по словам, по группе. */
+export function catDefaultIcon(code) {
   if (!code) return "box";
   if (CAT_ICON[code]) return CAT_ICON[code];
   const c = META_CAT.get(code), low = s => (s || "").toLowerCase().replace(/ё/g, "е");

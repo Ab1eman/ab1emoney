@@ -18,7 +18,7 @@ export async function loadMeta({ fresh = false } = {}) {
   m.groups.forEach(g => g.categories.forEach(c => { S.cat.set(c.id, c); S.catGroup.set(c.id, g); }));
   S.people = new Map(m.people.map(p => [p.id, p]));
   S.types = new Map(m.types.map(t => [t.code, t]));
-  registerMeta(m.groups); // вид своих групп/категорий (не из дерева по умолчанию) — из данных
+  registerMeta(m.groups, m.category_icons); // вид своих групп/категорий (не из дерева по умолчанию) — из данных
   if (api.isMock() && m.now) setToday(m.now.slice(0, 10));
   return m;
 }

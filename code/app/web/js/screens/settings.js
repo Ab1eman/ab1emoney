@@ -1,6 +1,6 @@
 // Настройки (contract.md §1.1): тема, курс вручную, счета (остаток «сейчас»), счёт по умолчанию, 3% по займу,
 // окно средних, порог разовой траты, сводка бота, резервные копии, выгрузка в Excel (волна 3), режим моков, очередь.
-import { html, raw, render, ico, row, toggle, chip, badge, seg, on, $, toast, openSheet, promptSheet, confirmSheet, empty } from "../ui.js";
+import { html, raw, render, ico, row, toggle, chip, badge, seg, on, $, toast, openSheet, promptSheet, confirmSheet, empty, catIco } from "../ui.js";
 import { fmtRate, money, fmtNum, fmtDate, parseAmount, toInput, todayStr, thisMonth, addMonths, fmtMonth } from "../format.js";
 import { S, hasFeature, accounts, accShort, entityPatch, entityValue, loadMeta, clearOverlay } from "../store.js";
 import { apiGet, apiSend, apiDirect, isMock, fileUrl, resetMockState, invalidate, mockServerLog, queueItems } from "../api.js";
@@ -8,6 +8,8 @@ import { topbar, accIcon } from "./common.js";
 import { tg } from "../tg.js";
 import { applyThemePref, swInfo, applyUpdate } from "../app.js";
 import { BUILD } from "../version.js";
+import { iconChoices, catDefaultIcon, groupColor } from "../cats.js";
+import { glyph } from "../icons.js";
 
 export async function mount(el, params, ctx) {
   let backups = null, swLine = null;
@@ -31,7 +33,10 @@ export async function mount(el, params, ctx) {
       <div class="card list">${accounts().map(a => row({ lead: html`<span class="acc-ico acc-${a.kind}">${accIcon(a.kind)}</span>`, title: a.name,
         sub: a.kind === "credit_card" ? `использовано ${money(a.credit_used)} из ${money(a.credit_limit, { round: true })}` : `${money(a.balance, { cur: a.currency })} на ${fmtDate(a.balance_as_of?.slice(0, 10))}`,
         side: s.default_account_id === a.id ? badge("по умолчанию", "accent") : "", act: "acc", attrs: `data-id="${a.id}"`, chevron: true }))}</div>
-      <p class="field-hint" style="padding:0 4px">Тап по счёту — «сейчас на счёте столько» (снимок остатка) сделать счётом по умолчанию, слова, по которым ввод узнаёт счёт.</p>
+      <p class="field-hint" style="padding:0 4px">Тап по счёту — «сейчас на счёте столько» (снимок остатка), счёт по умолчанию и слова, по которым ввод узнаёт счёт.</p>
+
+      <div class="sec-title"><span>Категории</span></div>
+      <div class="card list">${row({ lead: html`<span class="more-ico">${ico("grid", { size: 20 })}</span>`, title: "Значки категорий", sub: "свой значок у категории; по умолчанию — подобранный по группе", act: "cat-icons", chevron: true })}</div>
 
       <div class="sec-title"><span>Как считать</span></div>
       <div class="card">
@@ -96,6 +101,7 @@ export async function mount(el, params, ctx) {
     if (a === "telegram") ctx.go("#/telegram");
     if (a === "setup") { localStorage.removeItem("setup_skipped"); ctx.go("#/setup"); }
     if (a === "acc") accSheet(S.acc.get(Number(b.dataset.id)));
+    if (a === "cat-icons") catsSheet();
     if (a === "excel") excelSheet();
     if (a === "backup") { const r = await apiSend("POST", "backups", null, { label: "резервная копия" }); toast("Делаю копию…"); r.done.then(x => { if (x.data?.name) { backups = [x.data, ...(backups || []).filter(b2 => b2.name !== x.data.name)]; draw(); toast("Копия готова"); } }).catch(e => toast(e.message, { kind: "err" })); }
     if (a === "dl") { if (isMock()) toast("На моках файлов копий нет", { kind: "err" }); else location.href = fileUrl(`backups/${b.dataset.name}`); }
@@ -150,6 +156,45 @@ export async function mount(el, params, ctx) {
     s.body.querySelector("[name=inf]")?.addEventListener("change", async e => {
       await apiSend("PATCH", `accounts/${a.id}`, { version: a.version, in_forecast: e.target.checked }, { label: "счёт в прогнозе" });
       a.in_forecast = e.target.checked; invalidate("forecast");
+    });
+  }
+  // ---- значки категорий: список групп → категория → сетка значков («по умолчанию» = подобранный)
+  function catsSheet() {
+    const groups = (S.meta.groups || []).filter(g => !g.is_archived);
+    const s = openSheet({
+      title: "Значки категорий", full: true,
+      body: html`${groups.map(g => html`<div class="sec-title"><span>${g.name}</span></div>
+        <div class="card list">${(g.categories || []).filter(c => !c.is_archived).map(c => row({
+          lead: catIco(c.code, g.code, { size: 36 }), title: c.name, sub: c.icon ? "свой значок" : "по умолчанию",
+          act: "cat-icon", attrs: `data-id="${c.id}"`, chevron: true }))}</div>`)}`,
+    });
+    on(s.body, "click", "[data-act=cat-icon]", b => {
+      const id = Number(b.dataset.id);
+      for (const g of groups) { const c = (g.categories || []).find(x => x.id === id); if (c) { s.close(); iconSheet(c, g); return; } }
+    });
+  }
+  function iconSheet(c, g) {
+    const choices = iconChoices(), def = catDefaultIcon(c.code), cur = c.icon && choices.includes(c.icon) ? c.icon : null;
+    const cell = (name, label, on) => html`<button type="button" class="qcell ${on ? "on" : ""}" data-icon="${name || ""}" style="--c:${groupColor(g.code, g.color)}">${catIco(c.code, g.code, { size: 40, emoji: glyph(name || def) })}${label ? html`<span>${label}</span>` : ""}</button>`;
+    const s = openSheet({
+      title: c.name, full: true,
+      body: html`<p class="field-hint">Значок виден во «Вводе», ленте, «Месяце» и разбивках. </p>
+        <button type="button" class="icon-default ${!cur ? "on" : ""}" data-icon="">${catIco(c.code, g.code, { size: 40, emoji: glyph(def) })}<span><b>По умолчанию</b><small>подобранный по группе и названию</small></span>${!cur ? ico("check", { size: 18 }) : ""}</button>
+        <div class="qgrid icon-grid">${choices.map(n => cell(n, "", cur === n))}</div>`,
+    });
+    on(s.body, "click", "[data-icon]", async b => {
+      const icon = b.dataset.icon || null;
+      if (icon === cur) { s.close(); catsSheet(); return; }
+      if (isMock()) { toast("На моках значок не сохраняется", { kind: "err" }); return; }
+      try {
+        await apiDirect("PATCH", `categories/${c.id}`, { icon });
+        c.icon = icon;
+        await loadMeta({ fresh: true });
+        tg.haptic?.("success"); toast(icon ? "Значок сохранён" : "Значок — по умолчанию");
+        s.close(); catsSheet();
+      } catch (e) {
+        toast(e.details?.fields?.icon || (e.code === "validation_error" ? "Ядро не приняло значок — нужна новая версия ядра" : e.message), { kind: "err", timeout: 4000 });
+      }
     });
   }
   function excelSheet() {

@@ -167,6 +167,7 @@ class CategoryOut(Out):
     code: str
     name: str
     hint: str | None
+    icon: str | None                 # свой значок (имя из meta.category_icons); null — значок группы
     in_avg: bool
     sort: int
     is_archived: bool
@@ -191,11 +192,13 @@ class CategoryIn(In):
     hint: str | None = None
     in_avg: bool | None = None
     sort: int = 0
+    icon: str | None = None
 
 
 class CategoryPatch(In):
     name: str | None = None
     hint: str | None = None
+    icon: str | None = None          # null — убрать свой значок
     in_avg: bool | None = None
     sort: int | None = None
     is_archived: bool | None = None
@@ -317,6 +320,7 @@ class MetaOut(Out):
     app_name: str = "Ab1emoney"      # название системы (рус. «Абли Мани»)
     # что умеет ядро — чтобы клиент не гадал: комиссия у перевода между своими, поле credit_fee, записи в $
     features: list[str] = ["transfer_fee", "credit_fee", "usd", "breakdown", "place", "share", "tg_settings"]
+    category_icons: list[str]        # значки, которые можно дать категории
     # первый запуск: needed — показать мастер «счета → бот → курс»; остальное — что уже сделано
     setup: SetupState = Field(default_factory=lambda: SetupState())
     api_version: Literal["1"]

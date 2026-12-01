@@ -14,7 +14,7 @@ from budget import timeutil
 from budget.api.app import create_app
 from budget.config import DEFAULT_BOOK, PROJECT_ROOT, Config
 from budget.db import Database
-from budget.services import accounts as account_service, places
+from budget.services import accounts as account_service, categories as category_service, places
 
 DOCS = PROJECT_ROOT / "docs"
 SEED = DOCS / "fixtures" / "seed"
@@ -139,6 +139,8 @@ def load_seed(db: Database) -> None:
             ins("rates", dict(r, active=int(r["active"]), fetched_at=NOW))
         if any(c[1] == "text_aliases" for c in conn.execute("PRAGMA table_info(accounts)")):
             account_service.seed_text_aliases(conn)  # как при запуске приложения (тесты старых схем — без поля)
+        if any(c[1] == "icon" for c in conn.execute("PRAGMA table_info(categories)")):
+            category_service.seed_icons(conn)
         if wave4:
             wave4.setup_partner(conn)  # как после настоящего переноса: пометки алиасов, группа → человек
         places.seed(conn)               # и начальные правила объединения мест

@@ -95,5 +95,8 @@
       "set_type": "saving",
       "set_comment": "перевод на накопительный счёт = отложил"
     }
-  ]
+  ],
+  "category_icons": {
+    "subs.other": "cloud"
+  }
 }

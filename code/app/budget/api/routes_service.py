@@ -8,7 +8,7 @@ from fastapi import APIRouter, Request
 from budget import __version__, schemas as S, timeutil
 from budget.api import common as api
 from budget.auth import lan_pin
-from budget.enums import OP_TYPE_LABELS
+from budget.enums import CATEGORY_ICONS, OP_TYPE_LABELS
 from budget.services import accounts, bootstrap, categories, common, people, rates, settings, templates
 
 router = APIRouter()
@@ -62,7 +62,8 @@ def meta(request: Request):
     has_token = bool(api.config_of(request).tg_bot_token)
 
     def build(conn):
-        return {"setup": bootstrap.setup_state(conn, has_token),
+        return {"category_icons": list(CATEGORY_ICONS),
+            "setup": bootstrap.setup_state(conn, has_token),
                 "api_version": "1", "app_version": __version__, "base_path": base_path, "tz": "Asia/Bishkek",
                 "now": timeutil.now_ts(), "accounts": accounts.list_out(conn), "groups": categories.tree(conn),
                 "types": [{"code": c, "label": OP_TYPE_LABELS[c], "sign": s, "needs_category": nc,

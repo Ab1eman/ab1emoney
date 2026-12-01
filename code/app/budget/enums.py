@@ -188,3 +188,14 @@ class Actor(StrEnum):
     IMPORT = "import"
     MIGRATION = "migration"
     SYSTEM = "system"
+
+
+# значки, которые можно дать категории: имена из набора интерфейса (web/js/icons.js)
+CATEGORY_ICONS = (
+    "utensils", "coffee", "cart", "gift", "bus", "car", "plane", "home", "users", "user", "heart", "pill",
+    "stethoscope", "scissors", "shirt", "bag", "laptop", "monitor", "smartphone", "phone", "bot", "gamepad",
+    "ticket", "cloud", "graduation", "landmark", "bank", "card", "banknote", "coins", "wallet", "wallet2",
+    "handCoins", "piggy", "percent", "receipt", "briefcase", "puzzle", "trend", "chart", "target", "zap",
+    "star", "sparkle", "shield", "lock", "clock", "calendar", "bell", "bulb", "camera", "file", "folder",
+    "archive", "inbox", "send", "repeat", "leaf", "box", "found", "help", "sun", "moon",
+)

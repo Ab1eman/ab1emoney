@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import re
 import uuid
 
 import pytest
@@ -156,6 +157,43 @@ def test_words_move_from_the_personal_file_only_once(tmp_path, monkeypatch):
         assert accounts.read_aliases(conn.execute("SELECT * FROM accounts WHERE code='wallet'").fetchone()) == ["копилка"]
         conn.execute("UPDATE accounts SET text_aliases='[]' WHERE code='wallet'")
         assert accounts.seed_text_aliases(conn) == 0                        # очищенное владельцем не возвращается
+
+
+def test_category_icon_is_optional_and_checked(client):
+    meta = get(client, "/meta")
+    category = next(c for g in meta["groups"] for c in g["categories"] if c["code"] == "subs.other")
+    assert category["icon"] is None and "gamepad" in meta["category_icons"]
+
+    def change(body):
+        return client.patch(f"{API}/categories/{category['id']}", json=body)
+
+    assert change({"icon": "gamepad"}).json()["icon"] == "gamepad"
+    assert change({"name": "Другое имя"}).json()["icon"] == "gamepad"          # не названный значок не трогается
+    assert change({"icon": "нет-такого"}).status_code == 422
+    assert change({"icon": None}).json()["icon"] is None                      # снова значок группы
+
+
+def test_category_icons_move_from_the_personal_file_only_once(tmp_path, monkeypatch):
+    from budget import personal
+    from budget.services import categories
+
+    db = Database(tmp_path / "budget.sqlite")
+    db.init()
+    bootstrap.ensure_defaults(db)
+    monkeypatch.setattr(personal, "load", lambda: {"category_icons": {"subs.other": "bot", "food.cafe": "чужой",
+                                                                      "нет.такой": "bot"}})
+    with db.write() as conn:
+        assert categories.seed_icons(conn) == 1
+        conn.execute("UPDATE categories SET icon='' WHERE code='subs.other'")      # владелец убрал значок
+        assert categories.seed_icons(conn) == 0
+
+
+def test_every_category_icon_exists_in_the_web_set(client):
+    from budget.enums import CATEGORY_ICONS
+
+    source = (client.app.state.config.web_dir / "js" / "icons.js").read_text("utf-8")
+    missing = [name for name in CATEGORY_ICONS if not re.search(rf"(?m)^\s*{name}\s*:", source)]
+    assert missing == [] and len(set(CATEGORY_ICONS)) == len(CATEGORY_ICONS)
 
 
 def test_defaults_are_added_only_to_a_blank_database(tmp_path):
