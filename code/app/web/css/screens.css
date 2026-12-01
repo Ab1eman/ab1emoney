@@ -572,3 +572,9 @@ body[data-route="setup"] .tabbar { display: none; }
   .icon-btn.sm { width: 40px; height: 40px; }
   .chips:not(.wrap) { padding-top: 5px; padding-bottom: 5px; margin-top: -5px; margin-bottom: -5px; }
 }
+
+/* v47 (Q-№6): досье с именем без пробелов — имя переносится, кнопка «Поделиться…» в несколько строк, листы без прокрутки вбок */
+.dossier-head > * { max-width: 100%; }
+.dossier-head h2 { overflow-wrap: anywhere; }
+.share-btn { white-space: normal; overflow-wrap: anywhere; height: auto; min-height: 44px; padding-block: 8px; text-align: center; line-height: 1.25; }
+.sheet-body { overflow-wrap: anywhere; }
