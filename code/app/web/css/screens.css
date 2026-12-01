@@ -553,7 +553,8 @@ body[data-route="setup"] .tabbar { display: none; }
   .aside .screen.quick.panel .amount-hint:empty { display: none; }
   .aside .screen.quick.panel .qcell { min-height: 58px; padding: 4px 0 2px; }
   .aside .screen.quick.panel .qgrid .cat-ico { --s: 34px !important; }
-  .aside .screen.quick.panel .key { min-height: 42px; font-size: 21px; }
+  .aside .screen.quick.panel .key { min-height: 42px; }
+  .aside .screen.quick.panel .key:not(.save):not(.fn) { font-size: 21px; }
   .aside .screen.quick.panel .keypad { gap: 6px; }
 }
 /* v46 (Q-16): короткие кнопки — в одну строку (ряд переносится целиком), подзаголовок мастера — полностью */
