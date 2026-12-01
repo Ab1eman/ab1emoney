@@ -38,6 +38,28 @@ def list_categories(request: Request):
     return api.respond(S.Page[S.CategoryGroupOut], api.page(api.read(request, categories.tree)))
 
 
+@router.post("/category-groups")
+def create_group(request: Request, body: S.CategoryGroupIn):
+    return api.write(request, lambda c, a: categories.create_group(c, body.model_dump(), a),
+                     model=S.CategoryGroupOut, body=body, status=201)
+
+
+@router.patch("/category-groups/{group_id}")
+def patch_group(request: Request, group_id: int, body: S.CategoryGroupPatch):
+    return api.write(request, lambda c, a: categories.patch_group(c, group_id, api.sent(body), a),
+                     model=S.CategoryGroupOut, body=body)
+
+
+@router.delete("/category-groups/{group_id}")
+def delete_group(request: Request, group_id: int):
+    return api.write(request, lambda c, a: categories.delete_group(c, group_id, a), model=S.TreeDeleted)
+
+
+@router.delete("/categories/{category_id}")
+def delete_category(request: Request, category_id: int, move_to: int | None = None):
+    return api.write(request, lambda c, a: categories.delete(c, category_id, move_to, a), model=S.TreeDeleted)
+
+
 @router.post("/categories")
 def create_category(request: Request, body: S.CategoryIn):
     return api.write(request, lambda c, a: categories.create(c, body.model_dump(), a),

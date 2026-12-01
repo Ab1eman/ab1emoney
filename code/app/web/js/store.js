@@ -29,8 +29,12 @@ export const savingsAccount = () => accounts().find(a => a.kind === "savings") |
 /** Счёт для переводов без комиссии и по умолчанию для доходов/возвратов: банк, иначе карта (без transfer_fee_bp). */
 export const freeAccount = () => accounts().find(a => a.kind === "bank" && !a.transfer_fee_bp) || accounts().find(a => a.kind === "debit_card" && !a.transfer_fee_bp) || null;
 export const accounts = () => (S.meta?.accounts || []).filter(a => !a.is_archived).sort((a, b) => a.sort - b.sort);
-export const expenseGroups = () => (S.meta?.groups || []).filter(g => g.kind === "expense");
-export const incomeGroup = () => (S.meta?.groups || []).find(g => g.kind === "income");
+// скрытые (архивные) группы и категории не показываются во «Вводе» и выборе категории; управление — Настройки → Категории
+export const expenseGroups = () => (S.meta?.groups || []).filter(g => g.kind === "expense" && !g.is_archived);
+export const incomeGroups = () => (S.meta?.groups || []).filter(g => g.kind === "income" && !g.is_archived);
+export const incomeGroup = () => incomeGroups()[0];
+/** категория действует: есть, не скрыта, её группа не скрыта */
+export const liveCat = id => { const c = S.cat.get(id), g = S.catGroup.get(id); return !!(c && g && !c.is_archived && !g.is_archived); };
 export function personName(id) { return (S.people.get(id) || newEntities("person").find(p => p.id === id))?.display_name || ""; }
 /** Все люди: из meta + созданные здесь; сальдо — с учётом оверлея. */
 export function allPeople() {

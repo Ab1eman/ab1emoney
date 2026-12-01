@@ -127,6 +127,8 @@ class ImportContext:
     debt_events: list[DebtEventRef]           # за период −60/+7 дней
     expected_incomes: list[ExpectedIncomeRef]
     category_ids: dict[str, int]              # code → id
+    category_names: dict[int, str] = field(default_factory=dict)  # названия пользователя: они главнее наших
+    income_category_ids: frozenset[int] = frozenset()  # категории доходов (по виду группы, не по коду)
 
 
 @dataclass

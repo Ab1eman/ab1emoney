@@ -43,11 +43,12 @@ const SCREENS = {
   settings: () => import("./screens/settings.js"),
   stats: () => import("./screens/stats.js"),
   telegram: () => import("./screens/telegram.js"),
+  categories: () => import("./screens/categories.js"),
   setup: () => import("./screens/setup.js"),
   more: () => Promise.resolve({ mount: mountMore }),
 };
 const ROOT = new Set(TABS.map(t => t.r));
-const PARENT = { setup: "quick", telegram: "settings", stats: "month", person: "people", mydebts: "people", plan: "more", calendar: "more", limits: "more", hints: "more", import: "more", settings: "more" };
+const PARENT = { setup: "quick", telegram: "settings", categories: "settings", stats: "month", person: "people", mydebts: "people", plan: "more", calendar: "more", limits: "more", hints: "more", import: "more", settings: "more" };
 const isDesktop = () => window.matchMedia("(min-width: 1280px)").matches; // правая панель — от 1280 (см. screens.css)
 
 let cur = { name: null, cleanup: null, token: 0 };

@@ -93,7 +93,10 @@ def build_context(conn: sqlite3.Connection, account_id: int, period_from: str, p
         account=next(a for a in accounts if a.id == account_id), accounts=accounts, people=persons,
         anonymous_counterparties=settings.get(conn, "anonymous_counterparties"), rules=rule_refs, existing_ops=ops,
         existing_line_keys=keys, debt_events=events, expected_incomes=incomes,
-        category_ids=categories.code_map(conn))
+        category_ids=categories.code_map(conn),
+        category_names={r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM categories")},
+        income_category_ids=frozenset(r[0] for r in conn.execute(
+            "SELECT c.id FROM categories c JOIN category_groups g ON g.id=c.group_id WHERE g.kind='income'")))
 
 
 # ------------------------------------------------------------------ загрузка файла (предпросмотр)

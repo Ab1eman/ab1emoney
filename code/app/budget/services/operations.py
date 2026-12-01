@@ -322,7 +322,7 @@ def matching_expected_income(conn: sqlite3.Connection, op: dict) -> dict | None:
                               "AND e.currency=? AND e.window_from<=? AND e.window_to>=? ORDER BY e.window_from",
                         (currency, str(day + timedelta(days=3)), str(day - timedelta(days=3))))
     for e in found:
-        category = e["plan_category"] or categories.id_by_code(conn, f"income.{e['source']}")
+        category = e["plan_category"] or categories.income_by_source(conn, e["source"])
         if category == op["category_id"] and abs(amount - e["amount"]) * 100 <= e["amount"] * 15:
             return e
     return None

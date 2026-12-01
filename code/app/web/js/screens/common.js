@@ -2,7 +2,7 @@
 // карточка операции (правка всех полей), новый человек.
 import { html, raw, render, ico, amt, catIco, avatar, row, chip, toggle, badge, openSheet, toast, confirmSheet, on, esc } from "../ui.js";
 import { money, fmtNum, fmtRate, fmtDate, fmtTime, fmtDay, parseAmount, toInput, todayStr, nowTs, uuid } from "../format.js";
-import { S, hasFeature, accounts, expenseGroups, incomeGroup, accShort, patchOp, deleteOp, restoreOp, feeFor, allPeople, entityCreate, last } from "../store.js";
+import { S, hasFeature, accounts, expenseGroups, incomeGroup, incomeGroups, accShort, patchOp, deleteOp, restoreOp, feeFor, allPeople, entityCreate, last } from "../store.js";
 import { opView, TYPE_VIEW, catEmoji, groupColor } from "../cats.js";
 import { tg } from "../tg.js";
 
@@ -179,7 +179,7 @@ export function displayAmount(text) {
 export function pickCategory({ kind = "expense", selected = null, title = "Категория" } = {}) {
   return new Promise(res => {
     let done = false;
-    const groups = kind === "income" ? [incomeGroup()].filter(Boolean) : expenseGroups();
+    const groups = kind === "income" ? incomeGroups() : expenseGroups();
     const s = openSheet({
       title, full: true,
       body: html`<div class="search">${ico("search", { size: 18 })}<input class="input" data-q placeholder="Найти категорию" autocomplete="off"></div>

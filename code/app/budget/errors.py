@@ -21,6 +21,9 @@ class ErrorCode(StrEnum):
     TELEGRAM_UNAVAILABLE = "telegram_unavailable"  # проверить токен не получилось: нет связи
     VERSION_CONFLICT = "version_conflict"          # PATCH с устаревшим version; details.current
     IDEMPOTENCY_CONFLICT = "idempotency_conflict"  # тот же ключ, другое тело
+    CATEGORY_IN_USE = "category_in_use"            # удаление занятой без move_to; details.usage
+    SYSTEM_CATEGORY = "system_category"            # служебную категорию не удаляют
+    GROUP_NOT_EMPTY = "group_not_empty"            # в группе есть категории
     DUPLICATE_FILE = "duplicate_file"              # эту выписку уже импортировали; details.import_id
     IMPORT_STATE = "import_state"                  # действие не подходит к статусу импорта
     UNSUPPORTED_FILE = "unsupported_file"          # не PDF Симбанка / не XLS Мбанка / не картинка
@@ -44,6 +47,9 @@ ERROR_STATUS: dict[ErrorCode, int] = {
     ErrorCode.TELEGRAM_UNAVAILABLE: 503,
     ErrorCode.VERSION_CONFLICT: 409,
     ErrorCode.IDEMPOTENCY_CONFLICT: 409,
+    ErrorCode.CATEGORY_IN_USE: 409,
+    ErrorCode.SYSTEM_CATEGORY: 409,
+    ErrorCode.GROUP_NOT_EMPTY: 409,
     ErrorCode.DUPLICATE_FILE: 409,
     ErrorCode.IMPORT_STATE: 409,
     ErrorCode.UNSUPPORTED_FILE: 415,

@@ -3,7 +3,7 @@
 import { html, raw, render, ico, amt, catIco, avatar, chip, toggle, badge, openSheet, toast, on, $, row, empty, promptSheet } from "../ui.js";
 import { money, fmtNum, fmtRate, parseAmount, toInput, todayStr, nowTs, addMonths, thisMonth, fmtTime, shortName } from "../format.js";
 import { savingsAccount, freeAccount } from "../store.js";
-import { S, hasFeature, accounts, accShort, createOp, useTemplate, undoCreate, feeFor, last, setLast, bumpCat, catByCode, allPeople, applyOps, onChange, incomeGroup, expenseGroups } from "../store.js";
+import { S, hasFeature, accounts, accShort, createOp, useTemplate, undoCreate, feeFor, last, setLast, bumpCat, catByCode, allPeople, applyOps, onChange, incomeGroup, incomeGroups, liveCat, expenseGroups } from "../store.js";
 import { apiGet, apiPost, isMock } from "../api.js";
 import { localParse } from "../quickparse.js";
 import { tg } from "../tg.js";
@@ -94,12 +94,12 @@ export async function mount(el, params, ctx) {
 
   function gridCats() {
     const kind = st.type === "income" ? "income" : "expense";
-    let ids = kind === "income" ? (incomeGroup()?.categories || []).map(c => c.id) : cats.filter(id => S.catGroup.get(id)?.kind === "expense");
+    let ids = (kind === "income" ? incomeGroups().flatMap(g => g.categories || []).map(c => c.id) : cats.filter(id => S.catGroup.get(id)?.kind === "expense")).filter(liveCat);
     ids = ids.slice(0, 9);
-    if (st.cat && !ids.includes(st.cat)) ids = [st.cat, ...ids.slice(0, 8)];
+    if (st.cat && liveCat(st.cat) && !ids.includes(st.cat)) ids = [st.cat, ...ids.slice(0, 8)];
     return html`<div class="qgrid">${ids.map(id => {
       const c = S.cat.get(id), g = S.catGroup.get(id);
-      return html`<button type="button" class="qcell ${st.cat === id ? "on" : ""}" data-cat="${id}" style="--c:${groupColor(g.code)}">${catIco(c.code, g.code, { size: 44 })}<span>${shortCat(c.name)}</span></button>`;
+      return html`<button type="button" class="qcell ${st.cat === id ? "on" : ""}" data-cat="${id}" title="${c.name}" style="--c:${groupColor(g.code)}">${catIco(c.code, g.code, { size: 44 })}<span>${shortCat(c.name)}</span></button>`;
     })}<button type="button" class="qcell more" data-act="more-cat"><span class="cat-ico" style="--c:var(--text-3);--s:44px">${ico("grid", { size: 20 })}</span><span>Ещё</span></button></div>`;
   }
   function gridPeople() {
@@ -116,7 +116,7 @@ export async function mount(el, params, ctx) {
     const sn = new Map(ppl.map(p => [p.id, shortName(p.display_name)]));
     const dup = new Set([...sn.values()].filter((v, i, a) => a.indexOf(v) !== i));
     const label = p => { const s = sn.get(p.id); if (!dup.has(s)) return s; const other = p.display_name.split(/\s+/).find(w => w !== s); return other ? `${s} ${other[0]}.` : s; };
-    return html`<div class="qgrid">${ppl.map(p => html`<button type="button" class="qcell person ${st.person === p.id ? "on" : ""}" data-person="${p.id}">${avatar(p.display_name, p.photo_url, { size: 44 })}<span>${label(p)}</span>${st.type === "loan_back" && p.owed_to_me > 0 ? html`<em>${fmtNum(p.owed_to_me, { decimals: 0 })}</em>` : ""}</button>`)}
+    return html`<div class="qgrid">${ppl.map(p => html`<button type="button" class="qcell person ${st.person === p.id ? "on" : ""}" data-person="${p.id}" title="${p.display_name}">${avatar(p.display_name, p.photo_url, { size: 44 })}<span>${label(p)}</span>${st.type === "loan_back" && p.owed_to_me > 0 ? html`<em>${fmtNum(p.owed_to_me, { decimals: 0 })}</em>` : ""}</button>`)}
       <button type="button" class="qcell more" data-act="more-person"><span class="cat-ico" style="--c:var(--text-3);--s:44px">${ico("users", { size: 20 })}</span><span>Ещё</span></button></div>`;
   }
   function gridFound() {
@@ -147,7 +147,7 @@ export async function mount(el, params, ctx) {
     const a = acc();
     return html`
       ${panel ? "" : topbar({ title: "Ввод", actions: html`<button class="icon-btn" data-act="mode" aria-label="Написать текстом">${ico(st.mode === "text" ? "keyboard" : "text")}</button><a class="icon-btn" href="#/more" aria-label="Ещё">${ico("grid")}</a>` })}
-      <div class="screen quick ${panel ? "panel" : ""} ${!panel && st.mode !== "text" ? "fit" : ""}">
+      <div class="screen quick ${panel ? "panel" : ""} ${!panel && st.mode !== "text" ? (wide() ? "desk" : "fit") : ""}">
         ${panel ? html`<div class="panel-head"><b>Быстрый ввод</b><button class="icon-btn" data-act="mode">${ico(st.mode === "text" ? "keyboard" : "text")}</button></div>` : ""}
         <div class="chips type-row ${wide() ? "wrap" : ""}">${TYPES.map(x => chip(x.label, { on: st.type === x.t, act: "type", val: x.t, cls: "accent" }))}</div>
         ${st.mode === "text" ? textMode() : html`

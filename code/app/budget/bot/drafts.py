@@ -135,7 +135,7 @@ def category_kind(parsed: dict) -> str:
 
 
 def category_groups(conn: sqlite3.Connection, parsed: dict) -> list[dict]:
-    return common.rows(conn, "SELECT g.id, g.name FROM category_groups g WHERE g.kind=? AND EXISTS "
+    return common.rows(conn, "SELECT g.id, g.name FROM category_groups g WHERE g.kind=? AND g.is_archived=0 AND EXISTS "
                              "(SELECT 1 FROM categories c WHERE c.group_id=g.id AND c.is_archived=0 "
                              "AND c.code<>'bank.fee3') ORDER BY g.sort, g.id", (category_kind(parsed),))
 

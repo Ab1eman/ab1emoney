@@ -234,7 +234,7 @@ def _categories_for(conn: sqlite3.Connection, remainder: str, chunk: str, signed
     from budget.importer import rule_matches
     from budget.services import rules
 
-    cats = {c["id"]: c for c in common.rows(conn, categories.CAT_SQL + " WHERE c.is_archived=0 AND g.kind='expense' "
+    cats = {c["id"]: c for c in common.rows(conn, categories.CAT_SQL + " WHERE c.is_archived=0 AND g.is_archived=0 AND g.kind='expense' "
                                                                        "AND c.code<>'bank.fee3'")}
     found: dict[int, float] = {}
 
@@ -275,6 +275,7 @@ def _frequent(conn: sqlite3.Connection) -> list[int]:
     return [r[0] for r in conn.execute(
         "SELECT o.category_id FROM operations o JOIN categories c ON c.id=o.category_id "
         "WHERE o.deleted_at IS NULL AND o.type='expense' AND o.amount<0 AND c.is_archived=0 "
+        "AND c.group_id IN (SELECT id FROM category_groups WHERE is_archived=0) "
         "AND c.code NOT IN ('bank.fee3','other.unsorted') GROUP BY o.category_id ORDER BY COUNT(*) DESC, o.category_id "
         "LIMIT 8")]
 

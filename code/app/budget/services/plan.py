@@ -335,7 +335,7 @@ def create_income_plan(conn: sqlite3.Connection, data: dict, actor: str) -> dict
     data["day_to"] = data.get("day_to") or data["day_from"]
     _check_income_plan(conn, data)
     if data.get("category_id") is None:
-        data["category_id"] = (categories.id_by_code(conn, f"income.{data['source']}")
+        data["category_id"] = (categories.income_by_source(conn, data["source"])
                                or categories.id_by_code(conn, "income.other"))
     ident = common.insert(conn, "income_plans", dict(data, recurrence="monthly", active=1))
     month = timeutil.current_month()
@@ -439,7 +439,7 @@ def income_category(conn: sqlite3.Connection, e: dict) -> int | None:
         found = common.scalar(conn, "SELECT category_id FROM income_plans WHERE id=?", (e["plan_id"],))
         if found:
             return found
-    return categories.id_by_code(conn, f"income.{e['source']}") or categories.id_by_code(conn, "income.other")
+    return categories.income_by_source(conn, e["source"]) or categories.id_by_code(conn, "income.other")
 
 
 def mark_received(conn: sqlite3.Connection, ident: int, operation_id: int, actor: str) -> None:

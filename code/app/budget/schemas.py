@@ -171,6 +171,7 @@ class CategoryOut(Out):
     in_avg: bool
     sort: int
     is_archived: bool
+    is_system: bool                  # на ней держится приложение: переименовать и скрыть можно, удалить нельзя
 
 
 class CategoryGroupOut(Out):
@@ -182,12 +183,40 @@ class CategoryGroupOut(Out):
     icon: str | None
     in_avg: bool
     sort: int
+    is_archived: bool                # скрытая группа прячет и свои категории
     categories: list[CategoryOut]
+
+
+Color = Annotated[str, Field(pattern=r"^#[0-9A-Fa-f]{6}$")]
+
+
+class CategoryGroupIn(In):
+    name: str
+    kind: Literal["expense", "income"]
+    color: Color | None = None
+    icon: str | None = None          # имя из meta.category_icons или эмодзи
+    in_avg: bool = True
+    sort: int | None = None          # None — в конец
+
+
+class CategoryGroupPatch(In):
+    name: str | None = None
+    color: Color | None = None       # null — убрать
+    icon: str | None = None          # null — убрать
+    in_avg: bool | None = None
+    sort: int | None = None
+    is_archived: bool | None = None
+
+
+class TreeDeleted(Out):
+    id: int
+    moved_to: int | None
+    moved: dict[str, int]            # сколько чего переехало: operations, rules, templates, … (только не нули)
 
 
 class CategoryIn(In):
     group_id: int
-    code: Annotated[str, Field(pattern=r"^[a-z0-9_]+\.[a-z0-9_]+$")]
+    code: Annotated[str, Field(pattern=r"^[a-z0-9_]+\.[a-z0-9_]+$")] | None = None   # None — придумает ядро
     name: str
     hint: str | None = None
     in_avg: bool | None = None
@@ -196,6 +225,7 @@ class CategoryIn(In):
 
 
 class CategoryPatch(In):
+    group_id: int | None = None      # переезд в другую группу того же вида; код не меняется
     name: str | None = None
     hint: str | None = None
     icon: str | None = None          # null — убрать свой значок

@@ -139,8 +139,11 @@ class _Planner:
         return p.display_name if p else f"человек №{person_id}"
 
     def category_options(self, codes: list[str]) -> list[Option]:
-        return [Option(f"cat:{self.ctx.category_ids[c]}", CATEGORY_NAMES.get(c, c))
+        return [Option(f"cat:{self.ctx.category_ids[c]}", self.category_name(c))
                 for c in codes if c in self.ctx.category_ids]
+
+    def category_name(self, code: str) -> str:
+        return self.ctx.category_names.get(self.ctx.category_ids.get(code)) or CATEGORY_NAMES.get(code, code)
 
     def set_category(self, item: _Item, code: str | None) -> None:
         item.category_code = code
@@ -205,7 +208,8 @@ class _Planner:
 
     def apply_rule(self, item: _Item, rule: RuleRef) -> None:
         code = self.code_by_id.get(rule.set_category_id) if rule.set_category_id else None
-        typ = rule.set_type or ("income" if code and code.startswith("income.") else "expense")
+        income = rule.set_category_id in self.ctx.income_category_ids or bool(code and code.startswith("income."))
+        typ = rule.set_type or ("income" if income else "expense")
         person = rule.set_person_id
         if person is None and (typ in ("inflow", "income") or code in (C.TREATS, C.PARENTS)):
             person = item.alias_person
@@ -321,7 +325,7 @@ class _Planner:
         parts = [f"{_short(op.ts)}, {_money(op.amount)} сом"]
         code = self.code_by_id.get(op.category_id) if op.category_id else None
         if code:
-            parts.append(CATEGORY_NAMES.get(code, code))
+            parts.append(self.category_name(code))
         if op.person_id:
             parts.append(self.name(op.person_id))
         if op.merchant:
