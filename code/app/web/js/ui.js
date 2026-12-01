@@ -156,7 +156,7 @@ export function row({ lead, title, sub, side, sideSub, act, attrs = "", cls = ""
 }
 
 // пустые состояния: вместо эмодзи — тонкая иконка того же смысла
-const EMPTY_ICON = { "😵": "alert", "✅": "checkCircle", "📡": "cloudOff", "🔍": "search", "🗒️": "list", "🌱": "sparkle", "🤝": "handCoins", "🎉": "sparkle",
+const EMPTY_ICON = { "🔒": "lock", "😵": "alert", "✅": "checkCircle", "📡": "cloudOff", "🔍": "search", "🗒️": "list", "🌱": "sparkle", "🤝": "handCoins", "🎉": "sparkle",
   "🤷": "help", "📒": "history", "🛍️": "bag", "☕": "coffee", "🎯": "target", "✨": "sparkle", "🗓️": "calendar", "🌤️": "sparkle" };
 export function empty({ emoji = "🌤️", title, text, action }) {
   const art = typeof emoji === "string" ? raw(icon(EMPTY_ICON[emoji] || "sparkle", { size: 40, stroke: 1.5 })) : emoji;

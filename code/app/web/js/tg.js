@@ -12,19 +12,42 @@ let W = null;              // window.Telegram.WebApp
 let backFn = null, needBackFn = () => false;
 let mainFn = null;
 
+// Запуск из Telegram отмечает js/tg-early.js (самый ранний скрипт, до роутера); здесь — повтор на случай, если его не было.
 function detect() {
   const h = location.hash || "";
-  if (h.includes("tgWebAppData=")) { sessionStorage.setItem("tg_launch", "1"); return true; }
-  return sessionStorage.getItem("tg_launch") === "1";
+  try {
+    if (h.includes("tgWebAppData=")) { sessionStorage.setItem("tg_launch", "1"); sessionStorage.setItem("tg_hash", h); return true; }
+    if (window.TelegramWebviewProxy) { sessionStorage.setItem("tg_launch", "1"); return true; }
+    return sessionStorage.getItem("tg_launch") === "1";
+  } catch { return h.includes("tgWebAppData=") || !!window.TelegramWebviewProxy; }
+}
+
+/** initData из исходного адреса запуска (сохранён tg-early.js до того, как приложение сменило hash). */
+function launchInitData() {
+  try {
+    const h = sessionStorage.getItem("tg_hash") || (location.hash.includes("tgWebAppData=") ? location.hash : "");
+    if (!h) return "";
+    return new URLSearchParams(h.replace(/^#/, "")).get("tgWebAppData") || "";
+  } catch { return ""; }
 }
 
 function loadScript(src) {
   return new Promise((res, rej) => {
+    // tg-early.js уже начал грузить скрипт — ждём его, а не грузим второй раз
+    const early = document.getElementById("tg-sdk");
+    if (early) {
+      if (window.Telegram?.WebApp || early.dataset.state === "loaded") return res();
+      if (early.dataset.state === "error") return rej(new Error("tg sdk"));
+      early.addEventListener("load", () => res(), { once: true });
+      early.addEventListener("error", () => rej(new Error("tg sdk")), { once: true });
+      return;
+    }
     const s = document.createElement("script");
     s.src = src; s.async = true; s.onload = res; s.onerror = rej;
     document.head.appendChild(s);
   });
 }
+const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), ms))]);
 
 function applyTheme() {
   if (!W) return;
@@ -65,10 +88,10 @@ export const tg = {
     if (!demo && !detect()) return false;
     try {
       if (demo) await import("./tg-stub.js");
-      else await loadScript(TG_SRC);
-    } catch { return false; }
+      else if (!window.Telegram?.WebApp) await withTimeout(loadScript(TG_SRC), 8000);
+    } catch { /* скрипт Telegram не загрузился — initData всё равно возьмём из адреса запуска (launchInitData) */ }
     W = window.Telegram?.WebApp || null;
-    if (!W) return false;
+    if (!W) return !!launchInitData();
     W.ready(); W.expand?.();
     try { W.disableVerticalSwipes?.(); } catch {}
     applyTheme();
@@ -87,7 +110,9 @@ export const tg = {
     W.onEvent?.("viewportChanged", e => { if (!e || e.isStateStable !== false) setH(); });
     return true;
   },
-  initData() { return W?.initData || ""; },
+  /** Есть ли признаки запуска из Telegram (даже если скрипт Telegram не загрузился). */
+  get launched() { return detect(); },
+  initData() { return W?.initData || launchInitData(); },
   user() { return W?.initDataUnsafe?.user || null; },
   configureBack({ needBack, onBack }) { needBackFn = needBack; backFn = onBack; tg.syncBack(); },
   syncBack() {

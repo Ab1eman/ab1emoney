@@ -120,7 +120,7 @@ img { display: block; max-width: 100%; }
 .screen.tight { gap: 8px; }
 
 .tabbar {
-  position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; display: grid; grid-template-columns: repeat(5, 1fr);
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
   height: calc(var(--tab-h) + var(--safe-b)); padding-bottom: var(--safe-b);
   background: color-mix(in srgb, var(--surface) 90%, transparent); backdrop-filter: saturate(1.6) blur(18px); -webkit-backdrop-filter: saturate(1.6) blur(18px);
   border-top: 1px solid var(--line);
@@ -263,7 +263,7 @@ img { display: block; max-width: 100%; }
 .search .ico { position: absolute; left: 13px; top: 50%; transform: translateY(-50%); color: var(--text-3); pointer-events: none; }
 .search .input { padding-left: 42px; min-height: 44px; background: var(--surface); }
 .form-grid { display: grid; gap: 12px; }
-.form-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.form-2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
 
 /* полоска (лимиты, прогресс) */
 .bar { height: 8px; border-radius: 4px; background: var(--surface-3); overflow: hidden; }
@@ -336,7 +336,7 @@ img { display: block; max-width: 100%; }
 .hero .amt, .hero .amt small { color: #fff; }
 .hero .amt.big { margin: 6px 0 4px; }
 .hero-sub { font-size: 14px; opacity: .85; }
-.hero-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 16px; position: relative; z-index: 1; }
+.hero-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; margin-top: 16px; position: relative; z-index: 1; }
 .hero-cell { background: rgba(255, 255, 255, .12); border-radius: 14px; padding: 10px 12px; }
 .hero-cell .k { font-size: 12px; opacity: .78; font-weight: 600; }
 .hero-cell .v { font-size: 18px; font-weight: 780; font-variant-numeric: tabular-nums; margin-top: 2px; }
@@ -344,7 +344,7 @@ img { display: block; max-width: 100%; }
 .hero-pill { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px; background: rgba(255, 255, 255, .14); font-size: 12.5px; font-weight: 650; }
 
 /* мини-карточки сумм */
-.stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.stats { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
 .stat { background: var(--surface); border-radius: 18px; padding: 14px; box-shadow: var(--shadow-1); display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .stat .k { font-size: 13px; color: var(--text-3); font-weight: 600; display: flex; align-items: center; gap: 6px; }
 .stat .v { font-size: 20px; font-weight: 780; font-variant-numeric: tabular-nums; letter-spacing: -.02em; white-space: nowrap; }
@@ -353,7 +353,7 @@ img { display: block; max-width: 100%; }
 .stat.wide { grid-column: 1 / -1; }
 
 /* ============================================================ клавиатура суммы */
-.keypad { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.keypad { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
 .key { min-height: 54px; border-radius: 16px; background: var(--surface); box-shadow: var(--shadow-1); font-size: 25px; font-weight: 600; font-variant-numeric: tabular-nums; display: grid; place-items: center; user-select: none; touch-action: manipulation; transition: transform .08s, background .15s; }
 .key:active { transform: scale(.94); background: var(--surface-3); }
 .key.fn { background: var(--surface-3); color: var(--text-2); font-size: 15px; font-weight: 700; box-shadow: none; }

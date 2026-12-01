@@ -386,7 +386,18 @@ async function boot() {
   tg.configureBack({ needBack: () => sheetCount() > 0 || !ROOT.has(parseHash().name), onBack: () => { if (!closeTopSheet()) back(); } });
   try { await loadMeta(); }
   catch (e) {
-    render($("#main"), html`<div class="screen" style="padding-top:40px">${empty({ emoji: "📡", title: "Нет связи с сервером", text: api.isMock() ? "Моки не загрузились. Запусти сервер моков (contract.md §10.3)." : "И сохранённых данных пока нет. Проверь, что ядро запущено.", action: html`<button class="btn btn-primary" onclick="location.reload()">Повторить</button>` })}</div>`);
+    // 401 — не «нет связи»: в Telegram без данных запуска — открыть через кнопку бота; подпись устарела — переоткрыть
+    const inTg = tg.launched || location.pathname.includes("/tg/");
+    const view = e?.status === 401
+      ? (e.code === "auth_invalid"
+        ? { emoji: "🔒", title: "Подпись Telegram устарела", text: "Закройте приложение и откройте его заново кнопкой в чате бота." }
+        : inTg
+          ? { emoji: "🔒", title: "Откройте через кнопку бота", text: "Telegram не передал данные входа. Закройте это окно и откройте приложение кнопкой «Открыть» в чате бота (или меню бота)." }
+          : { emoji: "🔒", title: "Нужен вход", text: "Откройте приложение по своему адресу — вход через Cloudflare Access — или через бота в Telegram." })
+      : { emoji: "📡", title: "Нет связи с сервером", text: api.isMock() ? "Моки не загрузились. Запусти сервер моков (contract.md §10.3)." : "И сохранённых данных пока нет. Проверь интернет и попробуйте ещё раз." };
+    render($("#main"), html`<div class="screen" style="padding-top:40px">${empty({ ...view, action: html`<button class="btn btn-primary" data-boot-retry>Повторить</button>` })}</div>`);
+    $("#main").querySelector("[data-boot-retry]")?.addEventListener("click", () => location.reload());
+    if (tg.active) tg.haptic?.("error");
     return;
   }
   { const st = history.state || {}; depth = typeof st.depth === "number" ? st.depth : 0; history.replaceState({ ...st, depth }, ""); }

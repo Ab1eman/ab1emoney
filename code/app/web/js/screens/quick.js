@@ -137,7 +137,7 @@ export async function mount(el, params, ctx) {
   function templatesRow() {
     if (st.type !== "expense") return "";
     const tpls = [...(S.meta.templates || [])].sort((a, b) => (b.use_count || 0) - (a.use_count || 0));
-    return html`<div class="chips tpl-row ${wide() ? "wrap" : ""}">${tpls.map(t => {
+    return html`<div class="chips tpl-row ${wide() || panel ? "wrap" : ""}">${tpls.map(t => {
       const c = S.cat.get(t.category_id);
       return chip(t.amount ? raw(`${escH(t.title.replace(/\s*\d[\d\s]*$/, ""))} <b>${fmtNum(t.amount)}</b>`) : t.title, { emoji: catEmoji(c?.code), cls: "tpl", act: "tpl", val: t.id });
     })}</div>`;
@@ -149,7 +149,7 @@ export async function mount(el, params, ctx) {
       ${panel ? "" : topbar({ title: "Ввод", actions: html`<button class="icon-btn" data-act="mode" aria-label="Написать текстом">${ico(st.mode === "text" ? "keyboard" : "text")}</button><a class="icon-btn" href="#/more" aria-label="Ещё">${ico("grid")}</a>` })}
       <div class="screen quick ${panel ? "panel" : ""} ${!panel && st.mode !== "text" ? (wide() ? "desk" : "fit") : ""}">
         ${panel ? html`<div class="panel-head"><b>Быстрый ввод</b><button class="icon-btn" data-act="mode">${ico(st.mode === "text" ? "keyboard" : "text")}</button></div>` : ""}
-        <div class="chips type-row ${wide() ? "wrap" : ""}">${TYPES.map(x => chip(x.label, { on: st.type === x.t, act: "type", val: x.t, cls: "accent" }))}</div>
+        <div class="chips type-row ${wide() || panel ? "wrap" : ""}">${TYPES.map(x => chip(x.label, { on: st.type === x.t, act: "type", val: x.t, cls: "accent" }))}</div>
         ${st.mode === "text" ? textMode() : html`
           ${templatesRow()}
           <div class="amount-box ${amount() ? "has" : ""}">
