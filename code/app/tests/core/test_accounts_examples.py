@@ -17,13 +17,16 @@ def _model(name: str):
     return S.Page[getattr(S, name[5:-1])] if name.startswith("Page[") else getattr(S, name)
 
 
-def test_every_accounts_example_matches_its_model():
-    if not (FOLDER / "index.json").is_file():
+@pytest.mark.parametrize("folder", ["accounts", "w6"])
+def test_every_example_matches_its_model(folder):
+    """Примеры аккаунтов и волны 6 (docs/examples/<папка>/index.json)."""
+    here = EXAMPLES / folder
+    if not (here / "index.json").is_file():
         pytest.skip(NO_EXAMPLES)
-    index = json.loads((FOLDER / "index.json").read_text(encoding="utf-8"))
-    assert {e["file"] for e in index} == {p.name for p in FOLDER.glob("*.json")} - {"index.json"}
+    index = json.loads((here / "index.json").read_text(encoding="utf-8"))
+    assert {e["file"] for e in index} == {p.name for p in here.glob("*.json")} - {"index.json"}
     for entry in index:
-        data = json.loads((FOLDER / entry["file"]).read_text(encoding="utf-8"))
+        data = json.loads((here / entry["file"]).read_text(encoding="utf-8"))
         TypeAdapter(_model(entry["model"])).validate_python(data)
 
 

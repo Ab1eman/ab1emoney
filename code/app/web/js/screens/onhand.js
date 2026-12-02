@@ -71,7 +71,9 @@ export async function mount(el, params, ctx) {
     const remaining = fc.avg_spend.remaining;
     const b = a - remaining;
     const dl = Math.max(1, fc.days_left);
-    return { tot, a, b, saved, spendable: a - saved, spd: Math.floor((a - saved) / dl), after: b - saved, apd: Math.floor((b - saved) / dl) };
+    const goals = fc.goals || 0;              // цели «в прогнозе»: отложить в этом месяце (волна 6), ядро вычитает так же
+    const spendable = a - saved - goals, after = b - saved - goals;
+    return { tot, a, b, saved, goals, spendable, spd: Math.floor(spendable / dl), after, apd: Math.floor(after / dl) };
   }
 
   function view() {
@@ -104,6 +106,11 @@ export async function mount(el, params, ctx) {
         <span class="pick-main"><small>Отложил в ${MONTHS_GEN[Number(month.slice(5)) - 1].replace(/я$/, "е").replace(/а$/, "е")}${savedIsDefault() ? ` · остаток «${savingsAccount()?.name || "копилки"}»` : " · вручную"}</small>${money(c.saved, { round: true })}</span>
         <span class="link-btn">изменить</span>
       </button>
+      ${fc.goals != null ? html`<a class="card saved-box goals-box" href="#/goals">
+        <span class="acc-ico">${ico("target", { size: 20 })}</span>
+        <span class="pick-main"><small>Цели · отложить в этом месяце</small>${c.goals ? money(c.goals, { round: true }) : "нет целей в прогнозе"}</span>
+        <span class="link-btn">${c.goals ? "цели" : "добавить"}</span>
+      </a>` : ""}
       <div class="stats">
         <div class="stat"><div class="k">После обычных трат</div><div class="v ${c.after < 0 ? "neg" : ""}" data-tween data-val="${c.after}">${fmtNum(c.after, { decimals: 0 })} <small>сом</small></div><div class="d dim">${fmtNum(c.apd, { decimals: 0 })} сом в день</div></div>
         <div class="stat"><div class="k">Обычные траты</div><div class="v">${fmtNum(fc.avg_spend.per_day, { decimals: 0 })} <small>/день</small></div><div class="d dim">≈ ${money(fc.avg_spend.per_month, { round: true })} в месяц</div></div>
@@ -119,7 +126,7 @@ export async function mount(el, params, ctx) {
       <div class="card formula">
         <b>(а)</b> = ${fmtNum(c.tot.balances, { decimals: 0 })} + ${fmtNum(c.tot.incomes, { decimals: 0 })} + ${fmtNum(c.tot.returns, { decimals: 0 })} − ${fmtNum(c.tot.obligations, { decimals: 0 })} − ${fmtNum(c.tot.credit_payoff, { decimals: 0 })} − ${fmtNum(c.tot.purchases, { decimals: 0 })} = <b>${fmtNum(c.a)}</b><br>
         <b>(б)</b> = (а) − ${fmtNum(fc.avg_spend.remaining, { decimals: 0 })} = <b>${fmtNum(c.b)}</b><br>
-        Можно тратить = (а) − отложил ${fmtNum(c.saved, { decimals: 0 })} = <b>${fmtNum(c.spendable)}</b>; в день — ÷ ${fc.days_left}.<br>
+        Можно тратить = (а) − отложил ${fmtNum(c.saved, { decimals: 0 })}${c.goals ? ` − цели ${fmtNum(c.goals, { decimals: 0 })}` : ""} = <b>${fmtNum(c.spendable)}</b>; в день — ÷ ${fc.days_left}.<br>
         <span class="muted">Посчитано на ${fmtDate(fc.as_of.slice(0, 10), { year: true })} ${fc.as_of.slice(11, 16)}. Не записанные траты прогноз не видит — при сомнении поставь фактический остаток счёта в Настройках.</span>
       </div>
       </div></div>

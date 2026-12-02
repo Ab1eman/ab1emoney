@@ -485,7 +485,10 @@ class MetaOut(Out):
     """Всё, что нужно клиенту для работы офлайн. Кэшируется клиентом целиком."""
     app_name: str = "Ab1emoney"      # название системы (рус. «Абли Мани»)
     # что умеет ядро — чтобы клиент не гадал: комиссия у перевода между своими, поле credit_fee, записи в $
-    features: list[str] = ["transfer_fee", "credit_fee", "usd", "breakdown", "place", "share", "tg_settings"]
+    features: list[str] = ["transfer_fee", "credit_fee", "usd", "breakdown", "place", "share", "tg_settings",
+                           # волна 6 (§4.20–4.26): клиент показывает кнопки только при этих признаках
+                           "goals", "split", "group_plans", "repeat_suggestions", "reminders", "backup_password",
+                           "monthly_report"]
     category_icons: list[str]        # значки, которые можно дать категории
     # первый запуск: needed — показать мастер «счета → бот → курс»; остальное — что уже сделано
     setup: SetupState = Field(default_factory=lambda: SetupState())
@@ -611,6 +614,42 @@ class OperationCreated(Out):
     debt_event: DebtEventOut | None = None
     rule_created: RuleOut | None = None
     warnings: list[Warning_] = []
+
+
+class SplitPart(In):
+    person_id: int
+    amount: Annotated[int, Field(gt=0)] | None = None   # только mode=custom: доля человека
+    kind: Literal["loan", "for_other"] = "loan"         # loan — «Займ выдан» (долг человека); for_other — «За другого»
+
+
+class SplitIn(In):
+    """POST /operations/split (волна 6, §4.21): одна трата на нескольких."""
+    client_id: ClientId
+    ts: TS | None = None
+    account_id: int | None = None        # None = settings.default_account_id
+    amount: Annotated[int, Field(gt=0)]  # сколько заплатил всего, в валюте счёта
+    category_id: int | None = None       # категория моей доли (нужна, если моя доля > 0)
+    merchant: str | None = None
+    comment: str | None = None
+    mode: Literal["equal", "custom"] = "equal"
+    include_me: bool = True              # моя доля есть (расход); False — всё на участников
+    parts: Annotated[list[SplitPart], Field(min_length=1, max_length=20)]
+
+
+class SplitShareOut(Out):
+    kind: Literal["me", "loan", "for_other"]
+    person_id: int | None
+    amount: Money
+    operation_id: int
+    debt_event_id: int | None
+
+
+class SplitOut(Out):
+    total: Money
+    my_share: Money
+    shares: list[SplitShareOut]
+    operations: list[OperationOut]
+    debt_events: list[DebtEventOut]
 
 
 class OperationUpdated(Out):
@@ -1079,6 +1118,167 @@ class ReceiveIncomeIn(In):
     ts: TS | None = None
 
 
+class GoalOut(Out):
+    """Цель накоплений (волна 6, §4.20). Суммы — сомы (тыйыны)."""
+    id: int
+    title: str
+    amount: Money
+    due_date: Date | None
+    account_id: int | None
+    source: Literal["savings", "balance"]    # savings — «Отложил» с start_date; balance — остаток account_id
+    start_date: Date
+    status: Literal["active", "done", "dropped"]
+    include_in_forecast: bool        # «в месяц» уменьшает «можно тратить»
+    note: str | None
+    saved: Money                     # накоплено сейчас
+    remaining: Money
+    percent: int                     # 0–100
+    days_left: int | None            # до срока включительно; None — без срока или не активна
+    per_day: Money | None
+    per_month: Money | None          # месяцы с текущего по месяц срока
+    reached: bool
+    version: int
+
+
+class GoalIn(In):
+    client_id: ClientId
+    title: Annotated[str, Field(min_length=1, max_length=80)]
+    amount: Annotated[int, Field(gt=0)]
+    due_date: Date | None = None
+    account_id: int | None = None
+    source: Literal["savings", "balance"] = "savings"
+    start_date: Date | None = None   # None — сегодня
+    include_in_forecast: bool = False
+    note: str | None = None
+
+
+class GoalPatch(In):
+    version: int
+    title: Annotated[str, Field(min_length=1, max_length=80)] | None = None
+    amount: Annotated[int, Field(gt=0)] | None = None
+    due_date: Date | None = None
+    account_id: int | None = None
+    source: Literal["savings", "balance"] | None = None
+    start_date: Date | None = None
+    status: Literal["active", "done", "dropped"] | None = None
+    include_in_forecast: bool | None = None
+    note: str | None = None
+
+
+class GroupPlanItem(Out):
+    group_id: int
+    code: str
+    name: str
+    planned: Money | None            # None — группы нет в плане (есть траты)
+    spent: Money                     # реальные расходы группы за месяц (возвраты уменьшают)
+    left: Money | None
+    pct: int | None
+    state: Literal["ok", "warn", "over", "none"]   # warn — от 80% плана; none — без плана
+
+
+class GroupPlanOut(Out):
+    """GET /group-plan (волна 6, §4.22): план против факта по группам расходов."""
+    month: Month
+    items: list[GroupPlanItem]
+    total_planned: Money
+    total_spent_planned: Money       # факт по группам, у которых есть план
+    total_left: Money
+    unplanned_spent: Money           # траты групп без плана
+
+
+class GroupPlanSet(In):
+    group_id: int
+    amount: Annotated[int, Field(ge=0)] | None   # None — убрать группу из плана
+
+
+class GroupPlanPut(In):
+    items: Annotated[list[GroupPlanSet], Field(max_length=100)]
+
+
+class RepeatOperation(Out):
+    """Готовое тело для POST /operations (добавить client_id и, по желанию, ts)."""
+    type: Literal["expense"]
+    amount: Money
+    account_id: int
+    category_id: int
+    merchant: str | None
+
+
+class RepeatSuggestion(Out):
+    key: str                         # устойчивый ключ привычки (место|категория + счёт) — для «не показывать»
+    merchant: str | None
+    category_id: int
+    category_name: str
+    account_id: int
+    account_name: str
+    amount: Money                    # обычная сумма (медиана), положительная, в валюте счёта
+    currency: Currency
+    times: int                       # в скольких днях за 30 дней было в это время
+    last_ts: TS
+    usual_time: str                  # 'HH:MM'
+    operation: RepeatOperation
+
+
+class RepeatOut(Out):
+    """GET /suggestions/repeat (волна 6, §4.23): «как вчера»."""
+    at: TS
+    items: list[RepeatSuggestion]
+
+
+class ReminderSettings(Out):
+    """GET/PATCH /me/reminders (волна 6, §4.24): уведомления бота — настройка человека, не бюджета."""
+    enabled: bool
+    time: Annotated[str, Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")]
+    promises: bool
+    incomes: bool
+    obligations: bool
+    credit: bool
+    month_report: bool               # 1-го — Excel за прошлый месяц
+    weekly_backup: bool              # раз в неделю — зашифрованная копия (если задан пароль)
+    repeat_hint: bool                # утром — «как вчера»
+
+
+class ReminderSettingsPatch(In):
+    enabled: bool | None = None
+    time: Annotated[str, Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")] | None = None
+    promises: bool | None = None
+    incomes: bool | None = None
+    obligations: bool | None = None
+    credit: bool | None = None
+    month_report: bool | None = None
+    weekly_backup: bool | None = None
+    repeat_hint: bool | None = None
+
+
+class ScheduleItem(Out):
+    kind: Literal["promise", "income_start", "income_end", "obligation", "credit"]
+    date: Date
+    title: str
+    text: str                        # готовая строка напоминания
+    amount: Money | None
+    currency: Currency
+    amount_kgs: Money | None
+    person_id: int | None
+    ref: Ref
+
+
+class ScheduleOut(Out):
+    """GET /reminders/today (волна 6, §4.24): что напомнить сегодня и завтра в выбранном бюджете."""
+    today: Date
+    tomorrow: Date
+    items: list[ScheduleItem]
+
+
+class BackupPasswordIn(In):
+    """PUT /settings/backup-password (волна 6, §4.26). Пароль только принимается — нигде не отдаётся."""
+    password: Annotated[SecretStr, Field(min_length=8, max_length=200)]
+
+
+class BackupPasswordOut(Out):
+    set: bool                        # пароль задан — бот может слать зашифрованную копию
+    changed_at: TS | None
+
+
 class PurchaseOut(Out):
     id: int
     title: str
@@ -1384,7 +1584,8 @@ class ForecastOut(Out):
     on_hand_b: Money                 # (б) = (а) − avg_spend.remaining
     saved: Money                     # «отложил»: ввод владельца, иначе остаток накоплений
     saved_source: Literal["manual", "savings_balance"] = "manual"
-    spendable: Money                # «можно тратить» = (а) − отложил
+    goals: Money = 0                 # «в месяц» целей с include_in_forecast (волна 6), только текущий месяц
+    spendable: Money                # «можно тратить» = (а) − отложил − goals
     spendable_per_day: Money         # spendable / days_left
     after_regular: Money             # (б) − отложил
     after_regular_per_day: Money

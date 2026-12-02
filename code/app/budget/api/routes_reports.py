@@ -1,12 +1,15 @@
 """/reports/month, /reports/months, /reports/breakdown, /forecast, /calendar, /hints."""
 from __future__ import annotations
 
+from datetime import datetime
+
 from fastapi import APIRouter, Query, Request
 
-from budget import schemas as S
+from budget import schemas as S, timeutil
 from budget.access.policy import policy
 from budget.api import common as api
-from budget.services import backup, breakdown, calendar_events, forecast, hints, plan, reports
+from budget.services import (backup, breakdown, calendar_events, common, forecast, hints, plan, repeat, reports,
+                             schedule)
 
 router = APIRouter()
 
@@ -56,3 +59,27 @@ def get_hints(request: Request):
     last = backup.latest_ts(api.folder_of(request) / "backups")
     data = api.read(request, lambda c: hints.hints(c, last, check_backup=True))
     return api.respond(S.HintsOut, data)
+
+
+@router.get("/suggestions/repeat", dependencies=[policy("write")])
+def repeat_suggestions(request: Request, at: str | None = None, limit: int = 5):
+    """«Как вчера» (волна 6): привычные траты на это время дня. at — момент (ISO, по умолчанию сейчас)."""
+    try:
+        moment = datetime.fromisoformat(timeutil.normalize_ts(at)) if at else timeutil.now()
+    except ValueError:
+        raise common.invalid({"at": "время ISO 8601"}) from None
+    items = api.read(request, lambda c: repeat.suggestions(c, moment, max(1, min(limit, 20))))
+    return api.respond(S.RepeatOut, {"at": timeutil.to_ts(moment), "items": items})
+
+
+@router.get("/reminders/today", dependencies=[policy("read")])
+def reminders_today(request: Request, all_kinds: bool = Query(False, alias="all")):
+    """Что напомнить сегодня и завтра в выбранном бюджете (волна 6). По умолчанию — только включённые у человека
+    виды (GET /me/reminders); all=true — все."""
+    from budget.access import user_settings
+
+    kinds = schedule.KINDS
+    if not all_kinds:
+        with request.app.state.access.core.read() as conn:
+            kinds = user_settings.kinds(user_settings.reminders(conn, request.state.user.id))
+    return api.respond(S.ScheduleOut, api.read(request, lambda c: schedule.events(c, kinds=kinds)))

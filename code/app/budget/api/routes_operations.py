@@ -6,7 +6,7 @@ from fastapi import APIRouter, Query, Request
 from budget import schemas as S, timeutil
 from budget.access.policy import policy
 from budget.api import common as api
-from budget.services import common, operations, plan, quickparse, templates
+from budget.services import common, operations, plan, quickparse, split, templates
 
 router = APIRouter()
 
@@ -67,6 +67,13 @@ def delete_operation(request: Request, op_id: int):
 @router.post("/operations/{op_id}/restore", dependencies=[policy("write")])
 def restore_operation(request: Request, op_id: int):
     return api.write(request, lambda c, a: operations.restore(c, op_id, a), model=S.OperationOut)
+
+
+@router.post("/operations/split", dependencies=[policy("write")])
+def split_operation(request: Request, body: S.SplitIn):
+    """Разделить счёт (волна 6): моя доля — расход, доли людей — «Займ выдан» или «За другого», одной транзакцией."""
+    return api.write(request, lambda c, a: split.split(c, body.model_dump(), a), model=S.SplitOut, body=body,
+                     status=201)
 
 
 @router.post("/quick/parse", dependencies=[policy("write")])

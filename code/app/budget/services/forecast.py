@@ -154,8 +154,13 @@ def forecast(conn: sqlite3.Connection, month: str | None = None) -> dict:
     avg = avg_spend(conn, month, days_left)
     on_hand_b = on_hand_a - avg["remaining"]
     saved, saved_source = plan.saved_for(conn, month)
-    spendable = on_hand_a - saved
-    after_regular = on_hand_b - saved
+    goals_need = 0
+    if month == timeutil.current_month():          # цели «учитывать в прогнозе»: нужно отложить в этом месяце
+        from budget.services import goals
+
+        goals_need, _ = goals.monthly_need(conn)
+    spendable = on_hand_a - saved - goals_need
+    after_regular = on_hand_b - saved - goals_need
 
     if rate["source"] == "manual":
         text = f"Курс $ ручной: {money.format_rate(rate['rate_e4'])} с {timeutil.ru_date(rate['date'])}."
@@ -173,6 +178,6 @@ def forecast(conn: sqlite3.Connection, month: str | None = None) -> dict:
     return {"month": month, "as_of": now, "days_left": days_left, "rate": rate, "balances": balances,
             "incomes": incomes, "returns": returns, "obligations": obligations, "credit_payoff": credit,
             "purchases": purchases, "on_hand_a": on_hand_a, "avg_spend": avg, "on_hand_b": on_hand_b,
-            "saved": saved, "saved_source": saved_source, "spendable": spendable,
+            "saved": saved, "saved_source": saved_source, "goals": goals_need, "spendable": spendable,
             "spendable_per_day": per_day(spendable), "after_regular": after_regular,
             "after_regular_per_day": per_day(after_regular), "warnings": warnings}

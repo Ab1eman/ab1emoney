@@ -276,6 +276,24 @@ def cmd_bot(config: Config, args) -> int:
         return 2
 
 
+def cmd_decrypt_backup(config: Config, args) -> int:
+    """Зашифрованная копия из Telegram (.ab1e) → обычный zip копии (его принимает restore)."""
+    import getpass
+
+    from budget.services import encrypted_backup
+
+    source = Path(args.file)
+    target = Path(args.out) if args.out else source.with_suffix(".zip")
+    password = getpass.getpass("Пароль копии: ")
+    try:
+        target.write_bytes(encrypted_backup.decrypt(source.read_bytes(), password))
+    except encrypted_backup.WrongPassword as exc:
+        print(f"Не расшифровать: {exc}", file=sys.stderr)
+        return 1
+    print(f"Готово: {target}. Восстановить: python -m budget restore {target}")
+    return 0
+
+
 def cmd_accounts(config: Config, args) -> int:
     from budget.access import budgets, migrate_prod, users
 
@@ -348,6 +366,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-details", action="store_true", help="без строк из банка и длинных номеров")
     p.add_argument("--budget", help="бюджет (public_id); без него — бюджет первого админа")
     p.set_defaults(func=cmd_export)
+    p = sub.add_parser("decrypt-backup", help="расшифровать копию из Telegram (.ab1e) в обычный zip")
+    p.add_argument("file")
+    p.add_argument("--out", help="куда положить zip (по умолчанию рядом)")
+    p.set_defaults(func=cmd_decrypt_backup)
     p = sub.add_parser("accounts", help="аккаунты: перенос базы до аккаунтов, откат, список бюджетов")
     p.add_argument("action", choices=("migrate", "rollback", "list"))
     p.add_argument("--admin-tg-id", type=int, help="Telegram id владельца (если в настройках не ровно один)")

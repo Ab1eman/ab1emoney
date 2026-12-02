@@ -23,6 +23,7 @@ const MORE = [
   { r: "plan", label: "План", icon: "calendar", sub: "обязательные, доходы, покупки" },
   { r: "calendar", label: "Календарь", icon: "clock", sub: "зарплаты, подписки, возвраты" },
   { r: "limits", label: "Лимиты", icon: "gauge", sub: "мягкие, только предупреждение" },
+  { r: "goals", label: "Цели", icon: "target", sub: "накопить к сроку — сколько откладывать" },
   { r: "hints", label: "Подсказки", icon: "bulb", sub: "как сэкономить и что не забыть" },
   { r: "mydebts", label: "Мои долги", icon: "handCoins", sub: "кому должен я" },
   { r: "import", label: "Импорт выписки", icon: "upload", sub: "PDF Симбанка, XLS Мбанка" },
@@ -48,11 +49,12 @@ const SCREENS = {
   telegram: () => import("./screens/telegram.js"),
   categories: () => import("./screens/categories.js"),
   access: () => import("./screens/access.js"),
+  goals: () => import("./screens/goals.js"),
   setup: () => import("./screens/setup.js"),
   more: () => Promise.resolve({ mount: mountMore }),
 };
 const ROOT = new Set(TABS.map(t => t.r));
-const PARENT = { setup: "quick", telegram: "settings", categories: "settings", access: "settings", stats: "month", person: "people", mydebts: "people", plan: "more", calendar: "more", limits: "more", hints: "more", import: "more", settings: "more" };
+const PARENT = { goals: "more", setup: "quick", telegram: "settings", categories: "settings", access: "settings", stats: "month", person: "people", mydebts: "people", plan: "more", calendar: "more", limits: "more", hints: "more", import: "more", settings: "more" };
 const isDesktop = () => window.matchMedia("(min-width: 1280px)").matches; // правая панель — от 1280 (см. screens.css)
 
 let cur = { name: null, cleanup: null, token: 0 };

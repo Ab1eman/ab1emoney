@@ -15,6 +15,11 @@ export async function mount(el, params, ctx) {
   // бюджет «только просмотр»: настроек бюджета, Excel, копий, Телеграма нет (ядро ответит 403 owner_only/admin_only)
   const own = !readOnly(), admin = !accountsOn() || isAdmin();
   if (own) apiGet("backups").then(b => { backups = b.items; draw(); }).catch(() => { backups = []; draw(); });
+  // напоминания человека (волна 6, п. 5) — свои у каждого; на ядре без них — null, строки нет
+  let rem = null, bpw = null;
+  // пароль зашифрованной копии в бот (волна 6, п. 7): только запись; на ядре без него — строки нет
+  if (own) apiGet("settings/backup-password", {}, { fresh: true }).then(r => { bpw = r; draw(); }).catch(() => {});
+  if (accountsOn()) apiGet("me/reminders", {}, { fresh: true }).then(r => { rem = r; draw(); }).catch(() => {});
   const set = () => ({ ...S.meta.settings, ...Object.fromEntries(Object.keys(S.meta.settings).map(k => [k, entityValue("settings", 1, k, S.meta.settings[k])])) });
   function view() {
     const s = set();
@@ -32,6 +37,7 @@ export async function mount(el, params, ctx) {
         ${row({ lead: html`<span class="more-ico">${ico("user", { size: 20 })}</span>`, title: S.me.user?.name || "Моё имя", sub: "как тебя видят в «Доступе» и журнале", act: "me-name", chevron: true })}
         ${switcherRow()}
         ${isAdmin() ? row({ lead: html`<span class="more-ico">${ico("shield", { size: 20 })}</span>`, title: "Доступ", sub: "люди, кто что видит, приглашения, журнал", act: "access", chevron: true }) : ""}
+        ${rem ? row({ lead: html`<span class="more-ico">${ico("bell", { size: 20 })}</span>`, title: "Напоминания в боте", sub: rem.enabled ? `в ${rem.time} · ${[rem.promises && "обещания", rem.incomes && "доходы", rem.obligations && "платежи", rem.credit && "кредитка"].filter(Boolean).join(", ") || "ничего не выбрано"}` : "выключены", act: "reminders", chevron: true }) : ""}
         ${row({ lead: html`<span class="more-ico">${ico("monitor", { size: 20 })}</span>`, title: "Вход с другого устройства", sub: "одноразовая ссылка: Телеграм или браузер на компьютере", act: "me-link", chevron: true })}
       </div>` : ""}
       ${own ? html`
@@ -67,6 +73,7 @@ export async function mount(el, params, ctx) {
       <div class="card list">
         ${row({ lead: html`<span class="more-ico" style="background:rgba(33,115,70,.13);color:#217346">${ico("excel")}</span>`, title: "Скачать Excel", sub: "книга того же вида, что «Долговая яма» · будет в волне 3", side: badge("скоро", "accent"), act: "excel" })}
         ${row({ lead: html`<span class="more-ico">${ico("archive")}</span>`, title: "Сделать резервную копию", sub: "база + фото, zip; автоматически раз в сутки", act: "backup" })}
+        ${bpw ? row({ lead: html`<span class="more-ico">${ico("lock", { size: 20 })}</span>`, title: "Пароль копии в бот", sub: bpw.set ? `задан${bpw.changed_at ? ` · изменён ${fmtDate(bpw.changed_at.slice(0, 10))}` : ""}` : "не задан — копия в бот не уходит", act: "backup-pw", chevron: true }) : ""}
       </div>
       ${backups === null ? "" : backups.length ? html`<div class="card list">${backups.map(b => row({ lead: html`<span class="more-ico" style="background:var(--surface-3);color:var(--text-2)">${ico("download", { size: 18 })}</span>`, title: b.name, sub: `${fmtDate(b.created_at.slice(0, 10), { year: true })} ${b.created_at.slice(11, 16)} · ${(b.size / 1024 / 1024).toFixed(1).replace(".", ",")} МБ`, act: "dl", attrs: `data-name="${b.name}"` }))}</div>` : ""}` : ""}
 
@@ -119,6 +126,8 @@ export async function mount(el, params, ctx) {
       }
     }
     if (a === "me-link") linkSheet();
+    if (a === "reminders") remindersSheet();
+    if (a === "backup-pw") backupPwSheet();
     if (a === "excel") excelSheet();
     if (a === "backup") { const r = await apiSend("POST", "backups", null, { label: "резервная копия" }); toast("Делаю копию…"); r.done.then(x => { if (x.data?.name) { backups = [x.data, ...(backups || []).filter(b2 => b2.name !== x.data.name)]; draw(); toast("Копия готова"); } }).catch(e => toast(e.message, { kind: "err" })); }
     if (a === "dl") { if (isMock()) toast("На моках файлов копий нет", { kind: "err" }); else location.href = fileUrl(`backups/${b.dataset.name}`); }
@@ -174,6 +183,58 @@ export async function mount(el, params, ctx) {
       await apiSend("PATCH", `accounts/${a.id}`, { version: a.version, in_forecast: e.target.checked }, { label: "счёт в прогнозе" });
       a.in_forecast = e.target.checked; invalidate("forecast");
     });
+  }
+  // Пароль зашифрованной копии (§ п. 7): поле только на запись, значение не показывается и не хранится в браузере
+  function backupPwSheet() {
+    const s = openSheet({
+      title: "Пароль копии в бот",
+      body: html`<p class="sheet-text">Раз в неделю бот присылает копию базы, зашифрованную этим паролем. Без пароля копию не открыть — запиши его надёжно: восстановить его нельзя.</p>
+        ${bpw.set ? html`<div class="note info">${ico("lock", { size: 18 })}<span>Пароль задан${bpw.changed_at ? ` · изменён ${fmtDate(bpw.changed_at.slice(0, 10))}` : ""}. Новый заменит его.</span></div>` : ""}
+        <label class="field"><span class="field-label">${bpw.set ? "Новый пароль" : "Пароль"} (от 8 знаков)</span><input class="input input-lg" type="password" name="pw" autocomplete="new-password" minlength="8" maxlength="200"></label>
+        <label class="field"><span class="field-label">Ещё раз</span><input class="input input-lg" type="password" name="pw2" autocomplete="new-password" maxlength="200"></label>
+        <button class="btn btn-primary btn-lg btn-block" data-ok>${bpw.set ? "Заменить" : "Задать"}</button>
+        ${bpw.set ? html`<button class="btn btn-danger-soft btn-block" data-del>${ico("trash", { size: 18 })} Удалить пароль</button>` : ""}`,
+    });
+    s.body.querySelector("[data-ok]").onclick = async () => {
+      const a = s.body.querySelector("[name=pw]"), b = s.body.querySelector("[name=pw2]");
+      if (a.value.length < 8) { toast("Пароль — от 8 знаков", { kind: "err" }); return; }
+      if (a.value !== b.value) { toast("Пароли не совпадают", { kind: "err" }); return; }
+      try { bpw = await apiDirect("PUT", "settings/backup-password", { password: a.value }); a.value = b.value = ""; toast("Пароль сохранён"); s.close(); draw(); }
+      catch (e) { toast(e?.details?.fields ? Object.values(e.details.fields)[0] : e.message || "Не получилось", { kind: "err" }); }
+    };
+    s.body.querySelector("[data-del]")?.addEventListener("click", async () => {
+      if (!(await confirmSheet({ title: "Удалить пароль копии?", text: "Зашифрованная копия в бот перестанет приходить, пока не задашь новый.", ok: "Удалить", danger: true }))) return;
+      try { await apiDirect("DELETE", "settings/backup-password"); bpw = { set: false, changed_at: null }; toast("Пароль удалён"); s.close(); draw(); }
+      catch (e) { toast(e.message || "Не получилось", { kind: "err" }); }
+    });
+  }
+  // «Напоминания в боте»: настройки человека (§4.24) + что бот напомнит сегодня
+  async function remindersSheet() {
+    const st = { ...rem };
+    const KINDS = [["promises", "Обещания должников", "кто обещал вернуть сегодня или просрочил"], ["incomes", "Ожидаемые доходы", "начало и конец окна зарплаты/выплаты"],
+      ["obligations", "Обязательные платежи", "подписки и платежи в день списания"], ["credit", "Кредитка", "погасить кредитку, лимит"],
+      ["month_report", "Отчёт за месяц", "Excel в бот 1-го числа"], ["weekly_backup", "Копия раз в неделю", "зашифрованная копия базы в бот"], ["repeat_hint", "«Как вчера» утром", "кнопка повторить привычную трату"]];
+    const s = openSheet({
+      title: "Напоминания в боте", full: true,
+      body: html`${toggle("enabled", st.enabled, { label: "Напоминать", sub: "бот пишет раз в день в выбранное время" })}
+        <label class="field"><span class="field-label">Во сколько</span><input class="input" type="time" name="time" value="${st.time || "09:00"}"></label>
+        <div class="card">${KINDS.map(([k, l, sub]) => toggle(k, st[k], { label: l, sub }))}</div>
+        <button class="btn btn-primary btn-lg btn-block" data-ok>Сохранить</button>
+        <div class="sec-title"><span>Сегодня бот напомнит</span></div><div data-today><p class="muted">Загружаю…</p></div>`,
+    });
+    apiGet("reminders/today", {}, { fresh: true }).then(r => {
+      const items = r?.items || [];
+      render(s.body.querySelector("[data-today]"), items.length ? html`<div class="card list">${items.map(i => row({ lead: html`<span class="more-ico">${ico({ promise: "handCoins", income_start: "coins", income_end: "coins", obligation: "calendar", credit: "card" }[i.kind] || "bell", { size: 18 })}</span>`, title: i.title, sub: `${i.date === r.today ? "сегодня" : i.date === r.tomorrow ? "завтра" : fmtDate(i.date)}${i.text ? ` · ${i.text}` : ""}`, side: i.amount != null ? html`<b>${money(i.amount_kgs ?? i.amount, { round: true })}</b>` : "" }))}</div>`
+        : html`<p class="field-hint">Сегодня напоминать нечего.</p>`);
+    }).catch(() => render(s.body.querySelector("[data-today]"), html`<p class="field-hint">Не загрузилось.</p>`));
+    s.body.addEventListener("change", e => { if (e.target.type === "checkbox" && e.target.name in st) st[e.target.name] = e.target.checked; });
+    s.body.querySelector("[data-ok]").onclick = async () => {
+      st.time = s.body.querySelector("[name=time]").value || "09:00";
+      const diff = Object.fromEntries(Object.entries(st).filter(([k, v]) => rem[k] !== v));
+      if (!Object.keys(diff).length) { s.close(); toast("Без изменений", { timeout: 1500 }); return; }
+      try { rem = await apiDirect("PATCH", "me/reminders", diff); toast("Сохранил"); s.close(); draw(); }
+      catch (e) { toast(e?.details?.fields ? Object.values(e.details.fields)[0] : e.message || "Не получилось", { kind: "err" }); }
+    };
   }
   // «Вход с компьютера»: одноразовая ссылка для браузера — почту подтверждает Cloudflare Access (§2.3)
   async function linkSheet() {

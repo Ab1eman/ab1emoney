@@ -303,6 +303,7 @@ export function opSheet(op, { onChanged } = {}) {
     <label class="field"><span class="field-label">Комментарий</span><input class="input" name="comment" value="${st.comment || ""}" autocomplete="off"></label>
     ${creditToggle(st, op)}
     ${st.type === "expense" ? toggle("one_off", st.one_off, { label: "Разовая трата", sub: "не входит в средние траты" }) : ""}
+    ${hasFeature("split") && op.type === "expense" && op.amount < 0 && !op.is_fee && !op.deleted_at && op.id > 0 ? html`<button class="btn btn-soft btn-block" data-split>${ico("users", { size: 18 })} Разделить счёт с людьми</button>` : ""}
     <div class="btn-row">${op.deleted_at ? html`<button class="btn btn-lg btn-soft" data-restore>${ico("undo", { size: 18 })} Восстановить</button>` : html`<button class="btn btn-lg btn-danger-soft" data-del>${ico("trash", { size: 18 })} Удалить</button>`}
       <button class="btn btn-lg btn-primary" data-save>Сохранить</button></div>`;
   const s = openSheet({ title: op.is_fee ? "Комиссия 3%" : "Операция", body: draw, full: true });
@@ -363,6 +364,13 @@ export function opSheet(op, { onChanged } = {}) {
     tg.haptic("success");
     toast(patch.category_id && op.source === "import" ? "Исправил · запомню на будущее" : "Сохранил");
     s.close(); onChanged?.();
+  });
+  on(s.body, "click", "[data-split]", async () => {
+    const { splitSheet } = await import("../split.js");
+    s.close();
+    // не ждём шторку внутри обработчика: защита от двойного нажатия (ключ по классу «btn») держала бы кнопку «Разделить» в ней
+    splitSheet({ amount: Math.abs(op.amount), currency: op.currency,  /* в валюте счёта (§4.21) */ account_id: op.account_id, category_id: op.category_id, merchant: op.merchant || undefined, comment: op.comment || undefined, ts: op.ts, replaceOp: op })
+      .then(r => { if (r) onChanged?.(); });
   });
   on(s.body, "click", "[data-del]", async () => {
     if (!(await confirmSheet({ title: "Удалить операцию?", text: `${opTitle(op)} · ${money(op.amount, { cur: op.currency })}. Можно будет восстановить из ленты.`, ok: "Удалить", danger: true }))) return;

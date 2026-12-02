@@ -7,14 +7,16 @@ import { topbar, pickAccount, pickCategory } from "./common.js";
 import { obligationSheet, incomeSheet, receiveSheet, purchaseSheet, incomePlanSheet, KIND_LABEL } from "./planforms.js";
 import { catEmoji, groupColor } from "../cats.js";
 import { glyph } from "../icons.js";
+import { loadGroupPlan, groupPlanCard, groupPlanSheet } from "../groupplan.js";
 import { tg } from "../tg.js";
 
 const usd = (a, c) => (c === "USD" ? `$${fmtNum(a)}` : money(a));
 
 export async function mount(el, params, ctx) {
   const month = thisMonth();
-  let ob = null, inc = null, pur = null, plans = [], err = null;
+  let ob = null, inc = null, pur = null, plans = [], err = null, gp = null;
   async function load() {
+    loadGroupPlan(month).then(g => { gp = g; if (ob) draw(); }).catch(() => {});
     try {
       const [o, i, p, ip] = await Promise.all([apiGet("obligations"), apiGet("incomes", { month }), apiGet("purchases"), apiGet("income-plans").catch(() => ({ items: [] }))]);
       plans = [...(ip.items || []), ...newEntities("income_plan")].map(x => applyEntity("income_plan", x)).filter(x => !x._deleted);
@@ -62,6 +64,7 @@ export async function mount(el, params, ctx) {
         sub: `каждый месяц ${pl.day_from}${pl.day_to && pl.day_to !== pl.day_from ? `–${pl.day_to}` : ""}-го${pl.account_id ? ` · ${accShort(pl.account_id)}` : ""}${pl.note ? ` · ${pl.note}` : ""}`,
         side: amt(pl.amount, { cur: pl.currency }), act: "plan", attrs: `data-id="${pl.id}"`,
       }))}</div>` : html`<div class="card"><p class="field-hint" style="margin:0">Зарплата, выплаты каждый месяц — добавь, и ожидание будет появляться само.</p></div>`}
+      ${gp ? html`<div class="sec-title"><span>Бюджет по группам · ${fmtMonth(month).split(" ")[0].toLowerCase()}</span></div>${groupPlanCard(gp, { title: "План против факта" })}` : ""}
       <div class="sec-title"><span>Покупки</span><button class="link-btn" data-act="add-pur">+ добавить</button></div>
       ${pur.length ? html`<div class="card list">${pur.map(p => row({
         lead: catIco(S.cat.get(p.category_id)?.code || "shop.other", S.catGroup.get(p.category_id)?.code || "shop", { size: 40 }), title: p.title,
@@ -76,6 +79,7 @@ export async function mount(el, params, ctx) {
   function draw() { render(el, view()); }
 
   on(el, "click", "[data-act]", async b => {
+    if (b.dataset.act === "gp-edit") { groupPlanSheet(month, gp).then(g => { if (g) { gp = g; draw(); } }); return; }
     const a = b.dataset.act, id = Number(b.dataset.id);
     if (a === "nav") ctx.go(b.dataset.href);
     const done = { onDone: () => load(), month };

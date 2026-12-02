@@ -16,6 +16,19 @@
 
 ## Журнал изменений
 
+### Волна 6 (CLAUDE.md п. 29, `briefs/W6.md`) — по частям; примеры `docs/examples/w6/` (+ `index.json`)
+`meta.features` += `goals`, `split`, `group_plans`, `repeat_suggestions`, `reminders`, `backup_password`, `monthly_report` — клиент показывает кнопки только при них.
+
+| Что | Изменение | Нужно клиенту / боту / деплою |
+|---|---|---|
+| п. 1 Цели накоплений, схема 10 (`010_goals.sql`) | `GET/POST /goals`, `PATCH/DELETE /goals/{id}` (§4.20); `ForecastOut.goals` — «в месяц» целей с `include_in_forecast`, вычитается из `spendable` и `after_regular` (только текущий месяц) | B3: экран целей и блок на «На руках»; D: миграция 10 при старте |
+| п. 2 Разделить счёт, схема без изменений | `POST /operations/split` (§4.21): одна трата → моя доля «Расход» + доли людей «Займ выдан» (с записью долга) или «За другого», одной транзакцией | B3: в карточке траты и во «Вводе» |
+| п. 3 Бюджет по группам, схема 11 (`011_group_plans.sql`) | `GET /group-plan?month=`, `PUT /group-plan/{month}`, `POST /group-plan/{month}/copy-previous` (§4.22); при записи расхода — мягкое предупреждение `warnings[].code = "group_plan"` (от 80% и сверх плана) | B3: в «Месяце» и «Плане»; D: миграция 11 |
+| п. 4 «Как вчера», схема без изменений | `GET /suggestions/repeat?at=&limit=` (§4.23): привычные траты на это время (место/категория + счёт, ≥3 дней за 30 в ±2 ч того же типа дня, сегодня ещё не было) с готовым телом операции | B3: чипы на «Вводе»; B4: `services.repeat.suggestions(conn, now)` |
+| п. 5 Расписание напоминаний, core C002 (`user_settings`) | `GET /reminders/today[?all=true]` (§4.24) — события сегодня/завтра; `GET/PATCH /me/reminders` — настройки человека (вкл/выкл по видам, время, отчёт 1-го, копия раз в неделю, «как вчера»); для бота — `services.schedule.events()`, `Hub.reminder_targets()` | B3: настройки напоминаний; B4: рассылка; D: миграция core C002 |
+| п. 6 Отчёт за месяц, схема без изменений | функция `budget.export.monthly.month_report(ctx, month=None)` (§4.25) — xlsx одного бюджета за прошлый месяц, без строк из банка | B4: 1-го числа файлом (флаг `month_report`) |
+| п. 7 Зашифрованная копия, схема без изменений | `GET/PUT/DELETE /settings/backup-password` (§4.26, `owner`); функция `services.encrypted_backup.make(ctx)` → `.ab1e` (AES-256-GCM, ключ scrypt) или `None` без пароля; `python -m budget decrypt-backup` | B3: поле пароля (только запись); B4: раз в неделю (флаг `weekly_backup`); D: `secrets.json` в папке бюджета (0600) — в серверный архив не входит, после восстановления пароль вводится заново |
+
 ### Аккаунты (пп. 28–28а, `docs/accounts.md`), схема 9 (миграция `009_audit_user.sql`) + новый файл `core.sqlite`
 | Что | Изменение | Нужно клиенту / боту / деплою |
 |---|---|---|
@@ -440,6 +453,53 @@ Docker и деплой — потом (§1.4).
 | GET `/access/audit?limit=` | admin | — | `Page[AccessAuditOut]` (новые сверху) | — |
 
 Приглашение одноразовое (два одновременных принятия — одно успешное), в базе только sha256 токена, токен маскируется в журналах (`/join/***`). Страница `{BASE}/join/<токен>` — то же приложение (`index.html`), за Access. `new_user` — свой бюджет (+ просмотр `grant_budget`, если задан); `viewer` — человек без своего бюджета, только просмотр `grant_budget`. Уже существующий пользователь при принятии только получает участие.
+
+### 4.20 Цели накоплений (`goals`) *(волна 6, п. 1)*
+- Поля: `title`, `amount` (сомы, тыйыны), `due_date` (необязательно), `account_id` (необязательно), `source`: `savings` — накоплено = сумма «Отложил» (списания типа `saving`) с `start_date` (по умолчанию — день создания); `balance` — остаток счёта `account_id` в сомах (счёт обязателен). `status`: `active` / `done` / `dropped`. `include_in_forecast` (по умолчанию нет).
+- Ответ `GoalOut` добавляет `saved`, `remaining`, `percent` (0–100), `reached`; для активной цели со сроком — `days_left` (по день срока включительно), `per_day`, `per_month` (на месяцы с текущего по месяц срока; округление вверх).
+- Прогноз (`GET /forecast` текущего месяца): `goals` = сумма `per_month` активных целей с `include_in_forecast`; `spendable = (а) − saved − goals`, `after_regular = (б) − saved − goals`.
+- Политики: `GET /goals` — `read`; запись — `write` (viewer — 403 `read_only`).
+
+| Метод и путь | Тело | Ответ | Ошибки | Пример |
+|---|---|---|---|---|
+| GET `/goals` | — | `Page[GoalOut]` (активные сверху, по сроку) | — | `w6/goals.list.response` |
+| POST `/goals` | `GoalIn` | `GoalOut` 201 (повтор `client_id` — 200 + replay) | 422 | `w6/goals.create*.request` |
+| PATCH `/goals/{id}` | `GoalPatch` (с `version`) | `GoalOut` | 404, 409, 422 | `w6/goals.patch.request` |
+| DELETE `/goals/{id}` | — | 204 | 404 | — |
+
+### 4.21 Разделить счёт *(волна 6, п. 2)*
+`POST /operations/split` (`SplitIn`) → `SplitOut` 201; политика `write`. Я заплатил `amount` (в валюте счёта) со счёта `account_id`; участники `parts[]` — люди бюджета (не повторяются, не в архиве, 1–20).
+- `mode=equal` — поровну на участников и меня (`include_me`, по умолчанию да); остаток от деления — мне (без меня — первому). `mode=custom` — у каждого `amount`; моя доля = `amount` − сумма долей (без меня должна быть 0).
+- Моя доля → операция «Расход» с `category_id` (обязательна, если доля > 0). Доля человека: `kind=loan` → «Займ выдан» + запись долга (`debt_events`), `kind=for_other` → «За другого». Комиссии нет (оплата покупки).
+- Всё одной транзакцией, у каждой части свой `audit_log`; `client_id` частей — `<client_id>:me`, `<client_id>:p<n>`; повтор запроса — 200 + `Idempotent-Replay` (ничего не задвоится). Ошибка любой части — ничего не записано (422).
+- `SplitOut`: `total`, `my_share`, `shares[] {kind: me|loan|for_other, person_id, amount, operation_id, debt_event_id}`, `operations[]`, `debt_events[]`. Отменить — удалить операции (и записи долга, как у обычного займа).
+
+### 4.22 Бюджет по группам «план против факта» (`group_plans`) *(волна 6, п. 3)*
+- План — сумма на группу **расходов** в месяц (сомы, тыйыны). Факт `spent` — реальные расходы группы за месяц (возвраты уменьшают), `left = planned − spent`, `pct`, `state`: `ok` / `warn` (от 80%) / `over` (больше плана) / `none` (группы нет в плане, но траты есть). Скрытые группы без плана не показываются.
+- `GET /group-plan?month=YYYY-MM` (по умолчанию текущий) → `GroupPlanOut {month, items[], total_planned, total_spent_planned, total_left, unplanned_spent}` — политика `read`.
+- `PUT /group-plan/{month}` `GroupPlanPut {items: [{group_id, amount}]}` — задать суммы; `amount: null` — убрать группу; не упомянутые группы не меняются → `GroupPlanOut`. Не группа расходов / нет группы — 422. Политика `write`.
+- `POST /group-plan/{month}/copy-previous` — «как в прошлом месяце»: план прошлого месяца, а если его не было — факт прошлого месяца, округлённый вверх до 100 сом; группы, уже заданные в этом месяце, не меняются → `GroupPlanOut`. Политика `write`.
+- Запись расхода (`POST/PATCH /operations`) возвращает мягкое предупреждение `{"code": "group_plan", "text": "…: потрачено 85% плана на декабрь."}` или «…план на декабрь превышен…» — запись всё равно делается (как у лимитов).
+
+### 4.23 «Как вчера» *(волна 6, п. 4)*
+`GET /suggestions/repeat?at=<ISO>&limit=5` → `RepeatOut {at, items[]}`; политика `write` (подсказка для ввода, как `/hints`: viewer — 403); сама ничего не пишет.
+- Привычка = одинаковые место (без учёта регистра; нет места — категория) и счёт. Учитываются расходы (без строк комиссии, без «на проверке», не архивные счета) за 30 дней до `at`, сделанные в тот же тип дня (будни / выходные) не дальше ±2 ч от времени `at`. Подсказка — если таких **дней** ≥ 3 и сегодня такой траты ещё не было.
+- `RepeatSuggestion`: `key`, `merchant`, `category_id`/`category_name`, `account_id`/`account_name`, `amount` (медиана, положительная, валюта счёта), `currency`, `times` (дней), `last_ts`, `usual_time` (`HH:MM`), `operation` — готовое тело для `POST /operations` (добавить `client_id`). Сортировка: чаще — выше.
+- `at` не ISO — 422. По умолчанию `at` — сейчас; `limit` 1–20.
+
+### 4.24 Расписание напоминаний *(волна 6, п. 5)*
+- `GET /reminders/today` → `ScheduleOut {today, tomorrow, items[]}`, политика `read`; виды — по настройкам вызывающего человека, `?all=true` — все. `ScheduleItem`: `kind`, `date`, `title`, `text` (готовая строка, деловой тон), `amount`, `currency`, `amount_kgs`, `person_id`, `ref`.
+- Виды: `promise` — открытое обещание со сроком (`due_to`, иначе `due_from`) сегодня или раньше; `income_start` — окно ожидаемого дохода (`expected`) начинается сегодня или завтра; `income_end` — окно кончается сегодня, а «пришло» не отмечено; `obligation` — обязательный платёж / подписка спишется завтра (не оплачен, не пропущен); `credit` — кредитка использована на 80% лимита и больше. Порядок — по видам в этом списке.
+- **Настройки — у человека, не у бюджета** (`core.user_settings`, миграция `C002`): `GET /me/reminders` / `PATCH /me/reminders` (политика `user`) → `ReminderSettings {enabled, time 'ЧЧ:ММ', promises, incomes, obligations, credit, month_report, weekly_backup, repeat_hint}`; по умолчанию всё включено, `time` 09:00, `repeat_hint` выключен. Неверное время — 422.
+- Для бота (B4): `Hub.reminder_targets()` → `[(User, настройки, [контекст каждого бюджета, где он владелец])]`; события — `services.schedule.events(conn, kinds=access.user_settings.kinds(настройки))` в контексте бюджета. viewer и админ чужих напоминаний не получают.
+
+### 4.25 Отчёт за месяц *(волна 6, п. 6)*
+Функция для бота, не эндпоинт: `budget.export.monthly.month_report(ctx, month=None, bank_details=False)` → путь к `<папка бюджета>/exports/report-YYYY-MM[-no-details].xlsx` — та же книга, что `GET /export/xlsx` (B5), за один месяц (по умолчанию прошлый, `previous_month()`). Только `owner` (иначе `PermissionError`): viewer и просмотр админом Excel не получают. Файл после отправки удаляет вызывающий.
+
+### 4.26 Зашифрованная копия бюджета *(волна 6, п. 7)*
+- Пароль — секрет бюджета, задаёт владелец: `PUT /settings/backup-password {password}` (8–200 символов; ответ `BackupPasswordOut {set, changed_at}`), `GET` — только `{set, changed_at}`, `DELETE` — убрать (функция выключается). Политика `owner`. Пароль лежит в `<папка бюджета>/secrets.json` (0600); не в базе, не в обычных копиях, не в ответах и журналах; запросы с паролем не запоминаются для повторов (слать напрямую, не через офлайн-очередь).
+- `services.encrypted_backup.make(ctx)` → `<папка бюджета>/exports/budget-<время>.ab1e` или `None` (пароля нет); только `owner`. Внутри — обычная копия (`budget.sqlite`, `manifest.json`, фото; она же появляется в «Резервных копиях»), зашифрованная: `AB1EBAK1` | соль 16 | nonce 12 | AES-256-GCM, ключ scrypt (n=2¹⁵, r=8, p=1); заголовок и соль — associated data.
+- Расшифровать: `python -m budget decrypt-backup <файл.ab1e> [--out файл.zip]` (пароль спросит) → обычный zip, его принимает `python -m budget restore`. Неверный пароль и повреждённый файл не различаются.
 
 ### 4.14 Настройки (`settings`)
 | Ключ | По умолчанию | Смысл |

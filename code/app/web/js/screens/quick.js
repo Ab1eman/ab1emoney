@@ -141,6 +141,25 @@ export async function mount(el, params, ctx) {
     </div>${st.type === "saving" ? html`<p class="field-hint" style="margin:0">Отложенное${savingsAccount() ? ` лежит на «${savingsAccount().name}»` : ""} — оно уменьшит «можно тратить».</p>` : ""}`;
   }
 
+  // «Как вчера» (волна 6, п. 4): привычные траты в это время — чип сразу записывает (с «Отменить»); на старом ядре ряда нет
+  let repeat = [];
+  apiGet("suggestions/repeat", { at: nowTs(), limit: 5 }, { fresh: true }).then(r => { repeat = r?.items || []; if (repeat.length) draw(); }).catch(() => {});
+  function repeatRow() {
+    if (st.type !== "expense" || !repeat.length) return "";
+    return html`<div class="chips repeat-row ${wide() || panel ? "wrap" : ""}"><span class="repeat-label">${ico("history", { size: 14 })} как обычно</span>${repeat.map(r => {
+      const c = S.cat.get(r.category_id);
+      return chip(raw(`${escH(r.merchant || r.category_name || "")} <b>${fmtNum(r.amount)}</b>`), { emoji: catEmoji(c?.code), cls: "tpl rep", act: "rep", val: r.key, attrs: `title="обычно в ${escH(r.usual_time || "")} · ${r.times} раз"` });
+    })}</div>`;
+  }
+  async function useRepeat(key) {
+    const r = repeat.find(x => x.key === key); if (!r) return;
+    const res = await createOp({ ...r.operation, ts: nowTs() }, { label: `как обычно: ${r.merchant || r.category_name}` });
+    tg.haptic("success");
+    if (r.category_id) bumpCat(r.category_id);
+    repeat = repeat.filter(x => x.key !== key);
+    toast(`Записал ${money(r.operation.amount, { cur: r.currency })} · ${r.merchant || r.category_name}`, { action: "Отменить", timeout: 5000, onAction: async () => { await undoCreate(res.key); repeat = [r, ...repeat]; toast("Отменил"); draw(); } });
+    draw();
+  }
   function templatesRow() {
     if (st.type !== "expense") return "";
     const tpls = [...(S.meta.templates || [])].sort((a, b) => (b.use_count || 0) - (a.use_count || 0));
@@ -158,12 +177,14 @@ export async function mount(el, params, ctx) {
         ${panel ? html`<div class="panel-head"><b>Быстрый ввод</b><button class="icon-btn" data-act="mode">${ico(st.mode === "text" ? "keyboard" : "text")}</button></div>` : ""}
         <div class="chips type-row ${wide() || panel ? "wrap" : ""}">${TYPES.map(x => chip(x.label, { on: st.type === x.t, act: "type", val: x.t, cls: "accent" }))}</div>
         ${st.mode === "text" ? textMode() : html`
+          ${repeatRow()}
           ${templatesRow()}
           <div class="amount-box ${amount() ? "has" : ""}">
             <div class="amount-line"><span class="amount-sign">${amount() && !["transfer", "saving"].includes(st.type) ? (signed() > 0 ? "+" : "−") : ""}</span><span class="amount-val" data-amount>${st.cur === "USD" ? "$" : ""}${displayAmount(st.text)}</span>${st.cur === "USD" ? "" : html`<span class="amount-cur">сом</span>`}</div>
             <div class="amount-meta">
               <div class="cur-seg" role="group" aria-label="Валюта">${[["KGS", "сом"], ["USD", "$"]].map(([c, l]) => html`<button type="button" class="${st.cur === c ? "on" : ""}" data-act="cur" data-val="${c}">${l}</button>`)}</div>
               ${["transfer", "saving"].includes(st.type) ? "" : html`<button class="acc-pill" data-act="acc">${accIcon(a?.kind)}<span>${accShort(a)}</span>${ico("chevD", { size: 14 })}</button>`}
+              ${st.type === "expense" && amount() && hasFeature("split") ? html`<button class="acc-pill" data-act="split" title="Разделить счёт с людьми">${ico("users", { size: 16 })}<span>Разделить</span></button>` : ""}
               ${st.date && st.date !== todayStr() ? html`<span class="badge accent">${ico("calendar", { size: 13 })} ${st.date.slice(8)}.${st.date.slice(5, 7)}</span>` : ""}
               ${st.comment ? html`<span class="badge">${st.comment}</span>` : ""}
               ${st.one_off ? html`<span class="badge">разовая</span>` : ""}
@@ -318,6 +339,12 @@ export async function mount(el, params, ctx) {
       return;
     }
     if (a === "mode") { st.mode = st.mode === "text" ? "keys" : "text"; draw(); if (st.mode === "text") setTimeout(() => $("[data-text]", el)?.focus(), 50); }
+    if (a === "split") {
+      const { splitSheet } = await import("../split.js");
+      splitSheet({ amount: amount(), currency: st.cur, account_id: st.acc || undefined, category_id: st.cat, comment: st.comment || undefined, ts: st.date && st.date !== todayStr() ? `${st.date}T12:00:00+06:00` : undefined })
+        .then(r => { if (r) { st.text = ""; st.comment = ""; draw(); } });
+      return;
+    }
     if (a === "acc" || a === "acc-from") { const id = await pickAccount({ selected: st.acc, amount: amount() || null, type: st.type, person: st.person }); if (id) { st.acc = id; if (st.to === id) st.to = null; if (S.acc.get(id)?.currency === "USD") st.cur = "USD"; draw(); } }
     if (a === "acc-to") { const id = await pickAccount({ selected: st.to, exclude: st.acc, title: "Куда" }); if (id) { st.to = id; draw(); } }
     if (a === "swap") { [st.acc, st.to] = [st.to, st.acc]; draw(); }
@@ -325,6 +352,7 @@ export async function mount(el, params, ctx) {
     if (a === "more-cat") { const id = await pickCategory({ kind: st.type === "income" ? "income" : "expense", selected: st.cat }); if (id) { st.cat = id; draw(); } }
     if (a === "more-person") { const id = await pickPerson({ selected: st.person, debtorsFirst: st.type === "loan_back" }); if (id) { selectPerson(id); } }
     if (a === "tpl") return useTpl(Number(b.dataset.val));
+    if (a === "rep") return useRepeat(b.dataset.val);
     if (a === "parse") return parse();
   });
   on(el, "click", "[data-cat]", b => {

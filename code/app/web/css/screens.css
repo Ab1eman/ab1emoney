@@ -601,3 +601,41 @@ body[data-route="setup"] .tabbar { display: none; }
 .join-card h2 { font-size: 22px; font-weight: 780; letter-spacing: -.02em; overflow-wrap: anywhere; }
 .join-ico { width: 52px; height: 52px; border-radius: 16px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); }
 .join-screen { max-width: 520px; margin: 0 auto; }
+
+/* волна 6: цели накоплений */
+.goal { display: flex; flex-direction: column; gap: 8px; width: 100%; }
+.goal.done { opacity: .6; }
+.goal-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.goal-ico { width: 34px; height: 34px; border-radius: 11px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); flex: none; }
+.goal-title { flex: 1; min-width: 0; font-weight: 700; font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.goal-sum { font-size: 15px; }
+.goal-sub { white-space: normal; }
+.goals-box { color: inherit; text-decoration: none; }
+
+/* волна 6: разделить счёт */
+.split-people { display: grid; grid-template-columns: repeat(auto-fill, minmax(72px, 1fr)); gap: 6px; }
+.split-person { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px 2px; border-radius: 14px; font-size: 12px; font-weight: 600; color: var(--text-2); min-width: 0; }
+.split-person > span:last-child { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.split-person.on { background: var(--accent-soft); color: var(--text); box-shadow: inset 0 0 0 2px var(--accent); }
+.split-person.more { color: var(--text-3); justify-content: center; }
+.split-shares { padding: 4px 12px; }
+.split-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; min-width: 0; }
+.split-row + .split-row { border-top: 1px solid var(--line); }
+.split-name { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.split-amt { width: 96px; flex: none; text-align: right; }
+.split-amt-v { flex: none; font-variant-numeric: tabular-nums; }
+.split-kind { flex: none; }
+.split-kind .seg { padding: 2px; }
+.split-kind .seg-btn { min-height: 30px; padding: 0 8px; font-size: 12.5px; }
+/* карточки внутри шторки не сжимаются (overflow:hidden позволял колонке ужать их до нуля); тело шторки прокручивается */
+.sheet-body > .card, .sheet-body > .note, .sheet-body > .field { flex-shrink: 0; }
+.card.list.split-shares { padding: 2px 14px; }
+.repeat-label { display: inline-flex; align-items: center; gap: 4px; flex: none; font-size: 12.5px; font-weight: 650; color: var(--text-3); padding: 0 4px 0 2px; white-space: nowrap; }
+.gp-sum { font-size: 14px; color: var(--text-2); margin: -4px 0 12px; }
+.gp-card .dot, .gp-edit .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 7px; vertical-align: 1px; }
+.gp-edit { padding: 2px 14px; }
+.gp-edit-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; min-width: 0; }
+.gp-edit-row + .gp-edit-row { border-top: 1px solid var(--line); }
+.gp-name { flex: 1; min-width: 0; display: flex; flex-direction: column; font-weight: 600; overflow-wrap: anywhere; }
+.gp-name small { font-weight: 500; color: var(--text-3); font-size: 12.5px; }
+.gp-amt { width: 112px; flex: none; text-align: right; }

@@ -10,7 +10,7 @@ import json
 from fastapi import APIRouter, Request, Response
 
 from budget import schemas as S
-from budget.access import budgets, core, invites, setup, users
+from budget.access import budgets, core, invites, setup, user_settings, users
 from budget.access.policy import BUDGET_HEADER, current_user, policy
 from budget.api import common as api
 from budget.errors import ApiError, ErrorCode
@@ -63,6 +63,21 @@ def patch_me(request: Request, body: S.MePatch):
         users.rename(conn, user.id, body.name, _channel(request))
         user = users.by_id(conn, user.id)
     return api.respond(S.MeOut, _me(request, user))
+
+
+@router.get("/me/reminders", dependencies=[policy("user")])
+def get_reminders(request: Request):
+    user = current_user(request)
+    with _hub(request).core.read() as conn:
+        return api.respond(S.ReminderSettings, user_settings.reminders(conn, user.id))
+
+
+@router.patch("/me/reminders", dependencies=[policy("user")])
+def patch_reminders(request: Request, body: S.ReminderSettingsPatch):
+    user = current_user(request)
+    with _hub(request).core.write() as conn:
+        data = user_settings.patch_reminders(conn, user.id, api.sent(body), _channel(request))
+    return api.respond(S.ReminderSettings, data)
 
 
 @router.post("/me/link", dependencies=[policy("user")])

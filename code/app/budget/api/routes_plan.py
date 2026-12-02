@@ -6,7 +6,7 @@ from fastapi import APIRouter, Request
 from budget import schemas as S
 from budget.access.policy import policy
 from budget.api import common as api
-from budget.services import forecast, plan
+from budget.services import forecast, goals, group_plan, plan
 
 router = APIRouter()
 
@@ -101,6 +101,49 @@ def patch_income_plan(request: Request, ident: int, body: S.IncomePlanPatch):
 @router.delete("/income-plans/{ident}", dependencies=[policy("write")])
 def delete_income_plan(request: Request, ident: int):
     return api.write(request, lambda c, a: plan.delete_income_plan(c, ident, a))
+
+
+# ---------------------------------------------------------------- цели накоплений (волна 6)
+@router.get("/goals", dependencies=[policy("read")])
+def list_goals(request: Request):
+    return api.respond(S.Page[S.GoalOut], api.page(api.read(request, goals.list_goals)))
+
+
+@router.post("/goals", dependencies=[policy("write")])
+def create_goal(request: Request, body: S.GoalIn):
+    return api.write(request, lambda c, a: goals.create(c, body.model_dump(), a), model=S.GoalOut, body=body,
+                     status=201)
+
+
+@router.patch("/goals/{ident}", dependencies=[policy("write")])
+def patch_goal(request: Request, ident: int, body: S.GoalPatch):
+    return api.write(request, lambda c, a: goals.patch(c, ident, api.sent(body), a), model=S.GoalOut, body=body)
+
+
+@router.delete("/goals/{ident}", dependencies=[policy("write")])
+def delete_goal(request: Request, ident: int):
+    return api.write(request, lambda c, a: goals.delete(c, ident, a))
+
+
+# ---------------------------------------------------------------- план по группам (волна 6)
+@router.get("/group-plan", dependencies=[policy("read")])
+def get_group_plan(request: Request, month: str | None = None):
+    month = plan.check_month(month) if month else api.today_month()
+    return api.respond(S.GroupPlanOut, api.read(request, lambda c: group_plan.status(c, month)))
+
+
+@router.put("/group-plan/{month}", dependencies=[policy("write")])
+def put_group_plan(request: Request, month: str, body: S.GroupPlanPut):
+    month = plan.check_month(month)
+    return api.write(request, lambda c, a: group_plan.put(c, month, [i.model_dump() for i in body.items], a),
+                     model=S.GroupPlanOut, body=body)
+
+
+@router.post("/group-plan/{month}/copy-previous", dependencies=[policy("write")])
+def copy_group_plan(request: Request, month: str):
+    """Шаблон «как в прошлом месяце»: план прошлого месяца, иначе его факт; заданное в этом месяце не трогает."""
+    month = plan.check_month(month)
+    return api.write(request, lambda c, a: group_plan.copy_previous(c, month, a), model=S.GroupPlanOut)
 
 
 # ---------------------------------------------------------------- покупки

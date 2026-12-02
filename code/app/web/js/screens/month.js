@@ -10,6 +10,7 @@ import { donut, barsIncomeExpense, lineDaily } from "../charts.js";
 import { groupColor, catEmoji, GROUP_EMOJI } from "../cats.js";
 import { catIco } from "../ui.js";
 import { tg } from "../tg.js";
+import { loadGroupPlan, groupPlanCard, groupPlanSheet } from "../groupplan.js";
 import { placeOf, breakdown } from "../breakdown.js";
 
 // доход на счетах в $ (крипто) — поле ядра on_crypto; старое имя поля берём как «любое on_*, кроме on_accounts»
@@ -26,7 +27,7 @@ export async function mount(el, params, ctx) {
   let month = params.month && ms.includes(params.month) ? params.month : defaultMonth();
   if (!ms.includes(month)) month = cur;
   const st = { sel: null, open: new Set() };
-  let rep = null, prev = null, limits = [], err = null, tops = null;
+  let rep = null, prev = null, limits = [], err = null, tops = null, gp = null;
 
   // смена месяца — тихо: прежний экран стоит, пока не пришёл новый; графики и числа перетекают (отзыв №22)
   let seq = 0;
@@ -43,6 +44,8 @@ export async function mount(el, params, ctx) {
       rep = r; prev = p && p.month === addMonths(month, -1) ? p : null; limits = l.items || []; err = null;
       // места и люди месяца со сведёнными ключами ядра — топ ведёт в карточку места/человека (отзыв №20)
       tops = null;
+      // бюджет по группам «план против факта» (волна 6); на ядре без него — null, карточки нет
+      loadGroupPlan(month).then(g => { if (my === seq) { gp = g; draw(); } }).catch(() => {});
       if (hasFeature("breakdown")) breakdown(null, { month, n: 1 }).then(b => { if (rep?.month === month) { tops = [...b.places.map(x => ({ ...x, kind: "p" })), ...b.people.map(x => ({ ...x, kind: "person" }))].sort((x, y) => y.total - x.total).slice(0, 10); draw(); } }).catch(() => {});
     } catch (e) { if (my !== seq) return; err = e; }
     draw();
@@ -127,6 +130,7 @@ export async function mount(el, params, ctx) {
         ${raw(barsIncomeExpense(rows, { current: month }))}
         <div class="chart-tip">наведи — суммы, тап — открыть месяц</div></div>
       ${daily.length ? html`<div class="card"><div class="card-head"><span class="card-title">По дням</span><span class="card-sub">пунктир — в среднем ${money(Math.round(avgDay), { round: true })}</span></div>${raw(lineDaily(daily, { avg: avgDay, href: p => `#/feed?month=${month}&day=${p.day}&type=expense` }))}</div>` : ""}
+      ${groupPlanCard(gp)}
       ${lim.length ? html`<div class="card"><div class="card-head"><span class="card-title">Лимиты</span><a class="link-btn" href="#/limits">настроить</a></div>
         <div class="form-grid">${lim.map(l => html`<div><div class="card-head" style="margin:0 0 6px"><span>${catEmoji(l.scope === "group" ? S.meta.groups.find(g => g.code === l.code)?.categories[0]?.code : l.code)} ${l.name}</span>
           <span class="amt ${l.state === "over" ? "neg" : ""}">${fmtNum(l.spent, { decimals: 0 })} <small>/ ${fmtNum(l.amount, { decimals: 0 })}</small></span></div>${bar(l.pct, { state: l.state })}
@@ -148,6 +152,7 @@ export async function mount(el, params, ctx) {
     if (a === "prev") { month = ms[ms.indexOf(month) - 1]; st.sel = null; ctx.setParams?.({ month }); load({ silent: true }); }
     if (a === "next") { month = ms[ms.indexOf(month) + 1]; st.sel = null; ctx.setParams?.({ month }); load({ silent: true }); }
     if (a === "reload") load();
+    if (a === "gp-edit") { groupPlanSheet(month, gp).then(g => { if (g) { gp = g; draw(); } }); }
     // группа → её разбивка: категории, места, люди, графики (отзыв №20); кольцо по-прежнему раскрывает категории на месте
     if (a === "group") { tg.haptic("select"); ctx.go(`#/stats?g=${b.dataset.code}&month=${month}`); }
   });

@@ -163,6 +163,31 @@ class Hub:
                 continue
         return out
 
+    def reminder_targets(self) -> list[tuple[User, dict, list[BudgetCtx]]]:
+        """Напоминания (волна 6, п. 5): включённые пользователи с Telegram → (человек, его настройки, контексты
+        бюджетов, где он владелец). Чужие бюджеты (viewer, просмотр админом) напоминаний не дают."""
+        from budget.access import user_settings
+
+        out = []
+        with self.core.read() as conn:
+            people = [u for u in users.all_users(conn) if u.tg_user_id and not u.disabled]
+            plan = []
+            for user in people:
+                settings = user_settings.reminders(conn, user.id)
+                owned = [budgets.by_id(conn, r[0]) for r in conn.execute(
+                    "SELECT m.budget_id FROM memberships m JOIN budgets b ON b.id=m.budget_id "
+                    "WHERE m.user_id=? AND m.role='owner' AND b.status='ok' ORDER BY m.budget_id", (user.id,))]
+                plan.append((user, settings, owned))
+        for user, settings, owned in plan:
+            ctxs = []
+            for budget in owned:
+                try:
+                    ctxs.append(self.ctx(user, budget, "owner", "bot"))
+                except ApiError:
+                    continue
+            out.append((user, settings, ctxs))
+        return out
+
     def require_admin(self, user: User) -> None:
         if not user.is_admin:
             raise ApiError(ErrorCode.FORBIDDEN, "Это может только админ.", {"reason": "admin_only"})

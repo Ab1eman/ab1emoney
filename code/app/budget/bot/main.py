@@ -17,7 +17,7 @@ from contextlib import suppress
 from aiogram import Bot, Dispatcher
 from aiogram.types import BotCommand
 
-from budget.bot import digest
+from budget.bot import digest, reminders
 from budget.bot.handlers import build_router, set_menu_button
 from budget.bot.session import Context
 from budget.config import APP_DIR, Config, load_config, read_env_file
@@ -127,7 +127,8 @@ async def poll(config: Config, hub, *, handle_signals: bool = False) -> None:
     dp = build_dispatcher(hub, url)
     background = [asyncio.create_task(_set_commands(bot)),
                   asyncio.create_task(_set_menu_buttons(bot, known, url)),
-                  asyncio.create_task(digest.loop(bot, hub))]
+                  asyncio.create_task(digest.loop(bot, hub)),
+                  asyncio.create_task(reminders.loop(bot, hub))]
     try:
         log.info("бот запущен (long polling)")
         await _poll_until_stopped(dp, bot, handle_signals=handle_signals,

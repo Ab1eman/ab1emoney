@@ -14,7 +14,7 @@ ENTITY_RU = {
     "obligation": "обязательного платежа", "expected_income": "ожидаемого дохода", "purchase": "покупки",
     "limit": "лимита", "rule": "правила", "import": "импорта", "alias": "алиаса", "backup": "копии",
     "photo": "фото", "category_group": "группы", "rate": "ручного курса", "income_plan": "повторяющегося дохода",
-    "merchant": "места", "merchant_alias": "написания места", "share_link": "ссылки",
+    "merchant": "места", "merchant_alias": "написания места", "share_link": "ссылки", "goal": "цели",
 }
 
 

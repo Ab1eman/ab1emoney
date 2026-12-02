@@ -25,6 +25,20 @@ def amount(minor: int, currency: str = "KGS", *, sign: bool = False) -> str:
     return f"{pre}${money.format_som(abs(minor))}"
 
 
+MAX_MESSAGE = 4000
+
+
+def split_text(text: str, limit: int = MAX_MESSAGE) -> list[str]:
+    """Telegram не принимает сообщение длиннее ~4096 знаков: режем по строкам."""
+    parts, current = [], ""
+    for line in text.split("\n"):
+        if current and len(current) + len(line) + 1 > limit:
+            parts.append(current)
+            current = ""
+        current = f"{current}\n{line}" if current else line[:limit]
+    return parts + [current] if current else parts
+
+
 def day(value: str) -> str:
     return timeutil.ru_date(value)
 

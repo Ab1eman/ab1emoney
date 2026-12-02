@@ -8,7 +8,7 @@ from budget import schemas as S, timeutil
 from budget.access.policy import policy
 from budget.api import common as api
 from budget.errors import ApiError, ErrorCode
-from budget.services import backup, common, plan, settings
+from budget.services import backup, common, encrypted_backup, plan, settings
 
 router = APIRouter()
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -47,6 +47,32 @@ def create_backup(request: Request):
     with api.in_scope(request) as ctx:
         made = backup.create(ctx.db, ctx.folder, keep)
     return api.respond(S.BackupOut, made, status=201)
+
+
+@router.get("/settings/backup-password", dependencies=[policy("owner")])
+def get_backup_password(request: Request):
+    return api.respond(S.BackupPasswordOut, encrypted_backup.password_state(api.folder_of(request)))
+
+
+@router.put("/settings/backup-password", dependencies=[policy("owner")])
+def put_backup_password(request: Request, body: S.BackupPasswordIn):
+    """Пароль зашифрованной копии для Telegram (волна 6). Не через api.write: секрет не хранится в ключах повторов."""
+    state = encrypted_backup.set_password(api.folder_of(request), body.password.get_secret_value())
+    _audit_password(request, "задан")
+    return api.respond(S.BackupPasswordOut, state)
+
+
+@router.delete("/settings/backup-password", dependencies=[policy("owner")])
+def delete_backup_password(request: Request):
+    state = encrypted_backup.set_password(api.folder_of(request), None)
+    _audit_password(request, "удалён")
+    return api.respond(S.BackupPasswordOut, state)
+
+
+def _audit_password(request: Request, what: str) -> None:
+    """В журнал бюджета — только факт (как у токена бота), без значения и длины."""
+    with api.writing(request) as conn:
+        common.audit(conn, api.actor_of(request), "settings", 0, "update", {"backup_password": what})
 
 
 @router.get("/backups/{name}", dependencies=[policy("owner")])

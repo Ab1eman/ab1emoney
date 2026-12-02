@@ -124,6 +124,20 @@ def question(public_id: str, import_id: int, asked: dict) -> InlineKeyboardMarku
     return _markup(rows)
 
 
+REMINDER_OK = {"pr": "Вернул", "in": "Пришло"}
+
+
+def reminder(public_id: str, code: str, ident: int) -> InlineKeyboardMarkup:
+    """Напоминание: code pr — обещание должника, in — ожидаемый доход."""
+    base = f"n:{public_id}:{code}:{ident}"
+    return _markup([[_b(REMINDER_OK[code], f"{base}:ok"), _b("Отложить на завтра", f"{base}:zz")]])
+
+
+def repeat(public_id: str, items: list[tuple[int, str]]) -> InlineKeyboardMarkup:
+    """«Как вчера»: по кнопке на привычную трату; в данных — номер из запомненного предложения."""
+    return _markup([[_b(label[:60], f"y:{public_id}:{n}")] for n, label in items[:10]])
+
+
 def import_confirm(public_id: str, import_id: int) -> InlineKeyboardMarkup:
     base = f"i:{public_id}:{import_id}"
     return _markup([[_b("✓ Записать", f"{base}:ok")], [_b("✗ Отменить", f"{base}:no")]])

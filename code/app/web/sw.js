@@ -6,13 +6,13 @@
 // (там SW активен, в отличие от iPhone) получал 401. Офлайн-копия данных — в IndexedDB (api.js), не здесь.
 // Моки (docs/fixtures, docs/examples) — сеть с запасным кэшем.
 // Записи (POST/PATCH/PUT/DELETE) НЕ трогаем: очередь — в api.js / IndexedDB.
-const VERSION = "budget-b3-v54"; // = BUILD в js/version.js
+const VERSION = "budget-b3-v58"; // = BUILD в js/version.js
 const SHELL = [
   "./", "index.html", "manifest.webmanifest", "styleguide.html",
   "css/app.css", "css/screens.css",
-  "js/app.js", "js/version.js", "js/hscroll.js", "js/chartfx.js", "js/breakdown.js", "js/api.js", "js/store.js", "js/ui.js", "js/format.js", "js/icons.js", "js/cats.js", "js/charts.js", "js/tg.js", "js/tg-early.js", "js/accounts.js", "js/quickparse.js",
+  "js/app.js", "js/version.js", "js/hscroll.js", "js/chartfx.js", "js/breakdown.js", "js/api.js", "js/store.js", "js/ui.js", "js/format.js", "js/icons.js", "js/cats.js", "js/charts.js", "js/tg.js", "js/tg-early.js", "js/accounts.js", "js/split.js", "js/groupplan.js", "js/quickparse.js",
   "js/screens/common.js", "js/screens/planforms.js", "js/screens/quick.js", "js/screens/feed.js", "js/screens/month.js", "js/screens/onhand.js",
-  "js/screens/people.js", "js/screens/person.js", "js/screens/plan.js", "js/screens/hints.js", "js/screens/import.js", "js/screens/settings.js", "js/screens/stats.js", "js/screens/sharelink.js", "js/screens/telegram.js", "js/screens/categories.js", "js/screens/access.js", "js/screens/setup.js",
+  "js/screens/people.js", "js/screens/person.js", "js/screens/plan.js", "js/screens/hints.js", "js/screens/import.js", "js/screens/settings.js", "js/screens/stats.js", "js/screens/sharelink.js", "js/screens/telegram.js", "js/screens/categories.js", "js/screens/access.js", "js/screens/goals.js", "js/screens/setup.js",
   "icons/icon.svg", "icons/icon-192.png", "icons/icon-512.png", "icons/maskable-512.png", "icons/apple-touch-icon.png",
 ];
 

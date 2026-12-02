@@ -296,6 +296,9 @@ def _warnings_for(conn: sqlite3.Connection, op: dict, *, check_income: bool = Fa
     out: list[dict] = []
     if op["type"] == "expense":
         out += plan.limit_warnings(conn, op["month"], op["category_id"])
+        from budget.services import group_plan          # план по группам (волна 6) — тоже мягко
+
+        out += group_plan.warnings_for(conn, op["month"], op["category_id"])
     dollars = op["currency"] != "KGS" or op["orig_currency"]
     if dollars and rates.effective(conn, op["day"])["source"] == "fallback":
         used = op["orig_rate_e4"] or op["rate_e4"]

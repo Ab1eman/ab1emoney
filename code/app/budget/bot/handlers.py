@@ -10,6 +10,7 @@ import asyncio
 import io
 import logging
 import re
+from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 
 from aiogram import Bot, F, Router
@@ -18,7 +19,8 @@ from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import CallbackQuery, ErrorEvent, Message
 
 from budget import money, timeutil
-from budget.bot import drafts, keyboards, statements, views
+from budget.bot import drafts, keyboards, reminders, statements, views
+from budget.bot.fmt import MAX_MESSAGE, split_text    # noqa: F401 — split_text раньше брали отсюда
 from budget.bot.session import BAD_LINK, PAYLOAD, Context, Gate
 from budget.errors import ApiError
 from budget.scope import BudgetCtx
@@ -26,19 +28,8 @@ from budget.services import debts, imports, rates, settings
 
 log = logging.getLogger("budget.bot")
 MAX_TEXT = 1000
-MAX_MESSAGE = 4000
 MAX_DRAFTS = 10
 WRITE_BUTTON = "Это чужой бюджет — тут только просмотр."
-
-
-def split_text(text: str, limit: int = MAX_MESSAGE) -> list[str]:
-    parts, current = [], ""
-    for line in text.split("\n"):
-        if current and len(current) + len(line) + 1 > limit:
-            parts.append(current)
-            current = ""
-        current = f"{current}\n{line}" if current else line[:limit]
-    return parts + [current] if current else parts
 
 
 async def reply(message: Message, text: str, markup=None) -> None:
@@ -456,18 +447,25 @@ def build_router(ctx: Context) -> Router:
         await query.answer(toast or None)
 
     # -------------------------------------------------------------- кнопки выписки
-    async def statement_button(query: CallbackQuery, public_id: str, work):
-        """work(conn) → (текст, кнопки, подсказка). Только владелец бюджета, бюджет — из кнопки."""
+    async def owner_budget(query: CallbackQuery, public_id: str) -> BudgetCtx | None:
+        """Бюджет из кнопки (не активный) и только его владелец; иначе ответ-отказ и None."""
         if query.message is None:
             await query.answer()
-            return
+            return None
         try:
             budget = await ctx.open(query.from_user.id, public_id)
         except ApiError as exc:
             await query.answer(error_text(exc), show_alert=True)
-            return
+            return None
         if budget.role != "owner":
             await query.answer(WRITE_BUTTON, show_alert=True)
+            return None
+        return budget
+
+    async def owner_action(query: CallbackQuery, public_id: str, work):
+        """work(conn) → (текст, кнопки, подсказка): перерисовать сообщение с кнопкой."""
+        budget = await owner_budget(query, public_id)
+        if budget is None:
             return
         try:
             text, markup, toast = await ctx.write(budget, work)
@@ -480,13 +478,54 @@ def build_router(ctx: Context) -> Router:
     @router.callback_query(F.data.regexp(r"^q:b[a-z2-7]{12}:\d+:\d+:\d+$"))
     async def question_button(query: CallbackQuery):
         _, public_id, import_id, line_id, index = query.data.split(":")
-        await statement_button(query, public_id, lambda c: (*statements.answer(
+        await owner_action(query, public_id, lambda c: (*statements.answer(
             c, public_id, int(import_id), int(line_id), int(index)), ""))
 
     @router.callback_query(F.data.regexp(r"^i:b[a-z2-7]{12}:\d+:(ok|no|rb)$"))
     async def import_button(query: CallbackQuery):
         _, public_id, import_id, action = query.data.split(":")
-        await statement_button(query, public_id, lambda c: statements.finish(c, public_id, int(import_id), action))
+        await owner_action(query, public_id, lambda c: statements.finish(c, public_id, int(import_id), action))
+
+    # -------------------------------------------------------------- напоминания и «как вчера»
+    @router.callback_query(F.data.regexp(r"^n:b[a-z2-7]{12}:(pr|in):\d+:(ok|zz)$"))
+    async def reminder_button(query: CallbackQuery):
+        _, public_id, code, ident, action = query.data.split(":")
+        ident = int(ident)
+        budget = await owner_budget(query, public_id)
+        if budget is None:
+            return
+        text = query.message.text or ""
+        try:
+            if action == "zz":
+                until = (timeutil.today() + timedelta(days=1)).isoformat()
+                await ctx.write(budget, lambda c: reminders.snooze(c, code, ident, text, until))
+                await redraw(query, f"{text}\n— напомню завтра")
+                await query.answer("Отложено")
+            elif code == "in":
+                done = await ctx.write(budget, lambda c: reminders.receive_income(c, ident))
+                await redraw(query, f"{text}\n— {done}")
+                await query.answer("Записал")
+            else:
+                def make(conn):
+                    cards = []
+                    for draft_id in reminders.promise_draft(conn, query.message.chat.id, ident):
+                        draft = drafts.get(conn, draft_id)
+                        cards.append((draft_id, views.card(conn, draft), keyboards.main(conn, draft)))
+                    return cards
+
+                cards = await ctx.write(budget, make)
+                for draft_id, card_text, markup in cards:
+                    sent = await query.message.answer(card_text, reply_markup=markup)
+                    await ctx.write(budget, lambda c, i=draft_id, m=sent.message_id: drafts.set_message(c, i, m))
+                await redraw(query, f"{text}\n— оформляю возврат ниже")
+                await query.answer()
+        except (drafts.DraftError, ApiError) as exc:
+            await query.answer(error_text(exc), show_alert=True)
+
+    @router.callback_query(F.data.regexp(r"^y:b[a-z2-7]{12}:\d+$"))
+    async def repeat_button(query: CallbackQuery):
+        _, public_id, index = query.data.split(":")
+        await owner_action(query, public_id, lambda c: reminders.repeat_apply(c, public_id, int(index)))
 
     @router.callback_query(F.data.regexp(r"^p:b[a-z2-7]{12}:\d+:(card|rem)$"))
     async def person_button(query: CallbackQuery):

@@ -99,10 +99,10 @@ class Tg:
                           from_user=User(id=user, is_bot=False, first_name="T"), document=document)
         return self._feed(Update(update_id=n, message=message))
 
-    def press(self, data: str, message_id: int, user: int = OWNER) -> list[TelegramMethod]:
+    def press(self, data: str, message_id: int, user: int = OWNER, text: str = "карточка") -> list[TelegramMethod]:
         n = next(self.ids)
         message = Message(message_id=message_id, date=datetime.now(timezone.utc), chat=Chat(id=user, type="private"),
-                          text="карточка")
+                          text=text)
         query = CallbackQuery(id=str(n), from_user=User(id=user, is_bot=False, first_name="T"), chat_instance="x",
                               message=message, data=data)
         return self._feed(Update(update_id=n, callback_query=query))
