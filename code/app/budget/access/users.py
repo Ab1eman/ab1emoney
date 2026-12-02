@@ -133,7 +133,13 @@ def create(conn: sqlite3.Connection, *, name: str, email: str | None = None, tg_
 
 
 def rename(conn: sqlite3.Connection, user_id: int, name: str, channel: str) -> None:
-    conn.execute("UPDATE users SET name=? WHERE id=?", (clean_name(name), user_id))
+    """Единственное место, где меняется имя человека (B7): и «Настройки → Моё имя», и «Доступ → Люди» идут сюда."""
+    cleaned = " ".join((name or "").split())
+    if not cleaned:
+        raise ApiError(ErrorCode.VALIDATION_ERROR, "Проверь поля.", {"fields": {"name": "пустое имя"}})
+    if len(cleaned) > MAX_NAME:
+        raise ApiError(ErrorCode.VALIDATION_ERROR, "Проверь поля.", {"fields": {"name": f"не длиннее {MAX_NAME} знаков"}})
+    conn.execute("UPDATE users SET name=? WHERE id=?", (cleaned, user_id))
     core.audit(conn, user_id, channel, "user.rename", f"user:{user_id}")
 
 

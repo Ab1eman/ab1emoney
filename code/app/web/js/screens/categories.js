@@ -122,21 +122,31 @@ export async function mount(el, params, ctx) {
   // ---- группа: название, цвет, «в средних», скрыть, удалить (только пустую)
   function groupSheet(g) {
     const isNew = !g;
-    let color = isPaletteColor(g?.color) ? g.color : null; // цвет начального набора = «по умолчанию»
+    let color = isPaletteColor(g?.color) ? g.color : null; // цвет начального набора = «по умолчанию»; любой выбранный (палитра или свой) применяется
+    const customColor = color && !PALETTE.some(c => c.toLowerCase() === color.toLowerCase()) ? color : null;
     const s = openSheet({
       title: isNew ? `Новая группа ${kind === "income" ? "доходов" : "расходов"}` : g.name,
       body: html`<label class="field"><span class="field-label">Название</span><input class="input input-lg" name="name" maxlength="60" autocomplete="off" value="${g?.name || ""}" placeholder="${kind === "income" ? "например: Подработки" : "например: Спорт"}"></label>
         <div class="field"><span class="field-label">Цвет</span><div class="color-row">
           <button type="button" class="swatch auto ${!color ? "on" : ""}" data-color="" aria-label="По умолчанию">${ico("x", { size: 14 })}</button>
-          ${PALETTE.map(c => html`<button type="button" class="swatch ${color?.toLowerCase() === c.toLowerCase() ? "on" : ""}" data-color="${c}" style="--c:${c}" aria-label="${c}"></button>`)}</div></div>
+          ${PALETTE.map(c => html`<button type="button" class="swatch ${color?.toLowerCase() === c.toLowerCase() ? "on" : ""}" data-color="${c}" style="--c:${c}" aria-label="${c}"></button>`)}
+          <label class="swatch custom ${customColor ? "set on" : ""}" style="--c:${customColor || "#888888"}" title="Свой цвет" aria-label="Свой цвет">${customColor ? "" : ico("plus", { size: 14 })}<input type="color" data-custom value="${customColor || "#2e80f2"}"></label></div></div>
         ${kind === "expense" ? toggle("in_avg", g ? g.in_avg : true, { label: "В средних тратах", sub: "выкл. — группа не входит в «обычные траты в среднем»" }) : ""}
         <button class="btn btn-primary btn-lg btn-block" data-ok>${isNew ? "Добавить" : "Сохранить"}</button>
         ${!isNew ? html`<button class="btn btn-block" data-hide>${ico(g.is_archived ? "eye" : "archive", { size: 18 })} ${g.is_archived ? "Вернуть группу" : "Скрыть группу"}</button>
           <button class="btn btn-danger-soft btn-block" data-del>${ico("trash", { size: 18 })} Удалить группу</button>` : ""}`,
     });
+    const swatches = () => s.body.querySelectorAll("[data-color], .swatch.custom");
     on(s.body, "click", "[data-color]", b => {
       color = b.dataset.color || null;
-      s.body.querySelectorAll("[data-color]").forEach(x => x.classList.toggle("on", x === b));
+      swatches().forEach(x => x.classList.toggle("on", x === b));
+    });
+    // свой цвет: системный выбор цвета; применяется как выбран (читаемость на светлой и тёмной теме — на совести выбравшего)
+    s.body.querySelector("[data-custom]")?.addEventListener("input", e => {
+      color = e.target.value.toLowerCase();
+      const sw = e.target.closest(".swatch");
+      sw.style.setProperty("--c", color); sw.classList.add("set"); sw.querySelector(".ico")?.remove();
+      swatches().forEach(x => x.classList.toggle("on", x === sw));
     });
     s.body.querySelector("[data-ok]").onclick = async () => {
       const name = s.body.querySelector("[name=name]").value.trim();

@@ -6,7 +6,10 @@ import { money, fmtMonth, fmtNum, addMonths, thisMonth, defaultMonth, pct, MONTH
 import { S, hasFeature } from "../store.js";
 import { apiGet } from "../api.js";
 import { topbar } from "./common.js";
-import { donut, barsIncomeExpense, lineDaily } from "../charts.js";
+import { donut, barsIncomeExpense, lineDaily, kfmt } from "../charts.js";
+
+// Q идея 7: от миллиона в плитке — «2,6 млн», полная сумма — в подсказке (title)
+const big = n => Math.abs(n) >= 1e8 ? html`<span title="${fmtNum(n, { decimals: 0 })} сом">${kfmt(n)}</span>` : fmtNum(n, { decimals: 0 });
 import { groupColor, catEmoji, GROUP_EMOJI } from "../cats.js";
 import { catIco } from "../ui.js";
 import { tg } from "../tg.js";
@@ -85,6 +88,9 @@ export async function mount(el, params, ctx) {
     });
     const topList = tops ? tops.map(t => ({ merchant: t.name, total: t.total, count: t.count, href: `#/stats?${t.kind}=${encodeURIComponent(t.key)}&month=${month}` }))
       : rep.top_merchants.map(t => ({ ...t, href: placeOf({ merchant: t.merchant }) ? `#/stats?p=${encodeURIComponent(placeOf({ merchant: t.merchant }).key)}&month=${month}` : `#/feed?month=${month}&q=${encodeURIComponent(t.merchant)}` }));
+    // Q идея 4: «Без названия» — не место, а остаток; уводим вниз списка и приглушаем
+    const isNoName = t => t.merchant === "Без названия";
+    topList.sort((a, b) => isNoName(a) - isNoName(b));
     const top = Math.max(...topList.map(t => t.total), 1);
     // текущий месяц только начался — честно говорим, сколько записей, и даём перейти к прошлому
     const nOps = (rep.types || []).reduce((s2, t) => s2 + (t.count || 0), 0);
@@ -96,10 +102,10 @@ export async function mount(el, params, ctx) {
       ${early}
       <div class="two-col"><div>
       <div class="stats">
-        <div class="stat"><div class="k">${ico("arrowDown", { size: 15 })} Доход</div><div class="v pos">${fmtNum(rep.income.total, { decimals: 0 })} <small>сом</small></div>${cmp(rep.income.total, prev?.income?.total, { goodDown: false })}</div>
-        <div class="stat"><div class="k">${ico("arrowUp", { size: 15 })} Расходы</div><div class="v">${fmtNum(rep.real_expenses, { decimals: 0 })} <small>сом</small></div>${cmp(rep.real_expenses, prev?.real_expenses)}</div>
-        <div class="stat"><div class="k">Дал в долг</div><div class="v">${fmtNum(rep.lent, { decimals: 0 })} <small>сом</small></div><div class="d dim">вернули ${money(rep.returned, { round: true })}</div></div>
-        <div class="stat"><div class="k">${rep.net >= 0 ? "Осталось" : "Ушло в минус"}</div><div class="v ${rep.net >= 0 ? "pos" : "neg"}">${fmtNum(Math.abs(rep.net), { decimals: 0 })} <small>сом</small></div><div class="d dim">${rep.saved ? `отложил ${money(rep.saved, { round: true })}` : "доход − расходы − займы"}</div></div>
+        <div class="stat"><div class="k">${ico("arrowDown", { size: 15 })} Доход</div><div class="v pos">${big(rep.income.total)} <small>сом</small></div>${cmp(rep.income.total, prev?.income?.total, { goodDown: false })}</div>
+        <div class="stat"><div class="k">${ico("arrowUp", { size: 15 })} Расходы</div><div class="v">${big(rep.real_expenses)} <small>сом</small></div>${cmp(rep.real_expenses, prev?.real_expenses)}</div>
+        <div class="stat"><div class="k">Дал в долг</div><div class="v">${big(rep.lent)} <small>сом</small></div><div class="d dim">вернули ${money(rep.returned, { round: true })}</div></div>
+        <div class="stat"><div class="k">${rep.net >= 0 ? "Осталось" : "Ушло в минус"}</div><div class="v ${rep.net >= 0 ? "pos" : "neg"}">${big(Math.abs(rep.net))} <small>сом</small></div><div class="d dim">${rep.saved ? `отложил ${money(rep.saved, { round: true })}` : "доход − расходы − займы"}</div></div>
       </div>
       ${onUsd(rep.income) ? html`<div class="note">${ico("coins", { size: 18 })}<span>Из дохода ${money(onUsd(rep.income), { round: true })} — на счетах в $ (по курсу), ${money(rep.income.on_accounts, { round: true })} — на остальных.</span></div>` : ""}
       <!-- отдельной карточки «нетто близкого человека» больше нет (отзыв владельца №3): она видна группой в «Расходах по группам» -->
@@ -137,7 +143,7 @@ export async function mount(el, params, ctx) {
           ${l.state === "over" ? html`<div class="row-sub neg" style="margin-top:4px">сверх лимита на ${money(l.spent - l.amount, { round: true })}</div>` : ""}</div>`)}</div></div>` : ""}
       ${topList.length ? html`<div class="card"><div class="card-head"><span class="card-title">Топ-10 мест и людей</span><a class="link-btn" href="#/feed?month=${month}&view=place">все места</a></div>
         <div class="form-grid" style="gap:10px">${topList.map((t, n) => html`<a href="${t.href}" style="color:inherit">
-          <div class="card-head" style="margin:0 0 4px;font-size:14.5px"><span><span class="muted">${n + 1}.</span> ${t.merchant} <span class="muted">· ${t.count}</span></span><b class="num">${fmtNum(t.total, { decimals: 0 })}</b></div>
+          <div class="card-head" style="margin:0 0 4px;font-size:14.5px"><span><span class="muted">${n + 1}.</span> ${isNoName(t) ? html`<span class="muted">${t.merchant}</span>` : t.merchant} <span class="muted">· ${t.count}${isNoName(t) ? " · подпиши место в записи" : ""}</span></span><b class="num">${fmtNum(t.total, { decimals: 0 })}</b></div>
           ${bar((t.total / top) * 100, { state: "accent" })}</a>`)}</div></div>` : ""}
       ${rep.types?.length ? html`<div class="card"><div class="card-head"><span class="card-title">По типам операций</span></div>
         <div class="form-grid" style="gap:8px">${rep.types.map(t => html`<div class="card-head" style="margin:0;font-size:14.5px"><span>${t.label} <span class="muted">· ${t.count}</span></span>${amt(t.net, { round: true })}</div>`)}</div></div>` : ""}

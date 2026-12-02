@@ -3,14 +3,14 @@
 // Старт: GET meta (кэш для офлайна) → экран «Ввод». Регистрация sw.js. Внутри Telegram — тема, BackButton, MainButton.
 // Десктоп (≥1024): слева меню, в центре экран, справа всегда открытый быстрый ввод (или «Сегодня» на экране ввода).
 import { BUILD } from "./version.js";
-import { html, raw, render, ico, toast, openSheet, closeTopSheet, sheetCount, on, $, $$, row, badge, empty, confirmSheet } from "./ui.js";
+import { html, raw, render, ico, toast, openSheet, closeTopSheet, closeSheetsThen, sheetCount, on, $, $$, row, badge, empty, confirmSheet } from "./ui.js";
 import { tg } from "./tg.js";
 import * as api from "./api.js";
-import { loadMeta, S, onChange } from "./store.js";
+import { loadMeta, S, onChange, healTempRefs } from "./store.js";
 import { money, fmtTime, toInput, parseAmount } from "./format.js";
 import { installHScroll } from "./hscroll.js";
 import { installChartFx } from "./chartfx.js";
-import { initAccounts, readOnly, sidebarSwitcher, switcherRow, joinToken, renderJoin, renderSetupCode } from "./accounts.js";
+import { initAccounts, readOnly, sidebarSwitcher, switcherRow, joinToken, renderJoin, renderSetupCode, onMeChange } from "./accounts.js";
 
 const TABS = [
   { r: "quick", label: "Ввод", icon: "plus", add: true },
@@ -69,7 +69,11 @@ function parseHash() {
   if (id) params.id = id;
   return { name: SCREENS[name] ? name : "quick", params };
 }
-export function go(hash) { location.hash = hash; }
+export function go(hash) {
+  // из открытой шторки: сначала снять её запись истории (Q №22), потом сменить экран
+  if (sheetCount()) closeSheetsThen(() => { location.hash = hash; });
+  else location.hash = hash;
+}
 
 // ------------------------------------------------------------------ «Назад — туда же»
 // Состояние экрана (вкладка, фильтр, месяц) — в адресе через replaceState, позиция прокрутки — в history.state.
@@ -170,13 +174,15 @@ window.matchMedia("(min-width: 1280px)").addEventListener("change", () => syncAs
 
 // ------------------------------------------------------------------ «Ещё»
 function mountMore(el) {
-  render(el, html`<header class="topbar"><h1>Ещё</h1><div class="topbar-actions"><span data-status></span></div></header>
+  const draw = () => render(el, html`<header class="topbar"><h1>Ещё</h1><div class="topbar-actions"><span data-status></span></div></header>
     <div class="screen">
       ${switcherRow() ? html`<div class="card list">${switcherRow()}</div>` : ""}
       <div class="card list">${moreList().map(m => row({ lead: html`<span class="more-ico">${ico(m.icon, { size: 22 })}</span>`, title: m.label, sub: m.sub, act: "nav", attrs: `data-href="#/${m.r}"`, chevron: true }))}</div>
       <p class="muted" style="text-align:center;font-size:13px">Ab1emoney ${S.meta?.app_version || ""} · ${api.isMock() ? "моки" : "ядро"} · ${tg.active ? "Telegram" : "веб"}</p>
     </div>`);
+  draw();
   on(el, "click", "[data-href]", b => go(b.dataset.href));
+  return onMeChange(draw);                                      // название бюджета поменяли — строка в «Ещё» обновится сама
 }
 
 // ------------------------------------------------------------------ статус сети и очереди
@@ -203,7 +209,7 @@ document.addEventListener("click", e => {
   const a = e.target.closest?.('a[href^="#/"]');
   if (!a || a.target) return;
   e.preventDefault();
-  if (location.hash !== a.getAttribute("href")) location.hash = a.getAttribute("href");
+  if (location.hash !== a.getAttribute("href")) go(a.getAttribute("href"));
 });
 document.addEventListener("budget:queue", () => queueSheet());
 
@@ -358,7 +364,7 @@ function shell() {
   render(document.getElementById("app"), html`
     <aside class="sidebar" id="sidebar">
       <div class="brand"><img src="icons/icon.svg" alt="" width="34" height="34"><b>Ab1emoney</b></div>
-      ${sidebarSwitcher()}
+      <div id="budget-slot">${sidebarSwitcher()}</div>
       <nav>${TABS.map(t => html`<a class="side-link" href="#/${t.r}" data-r="${t.r}">${ico(t.icon, { size: 20 })}<span>${t.label}</span></a>`)}
         <div class="side-sep"></div>
         ${moreList().map(t => html`<a class="side-link" href="#/${t.r}" data-r="${t.r}">${ico(t.icon, { size: 20 })}<span>${t.label}</span></a>`)}</nav>
@@ -455,6 +461,9 @@ async function boot() {
   // самопочинка очереди: дубли от двойных нажатий склеить, «вечные» 5xx/501 — в отклонённые с причиной
   const heal = await api.healQueue().catch(() => ({ merged: 0, rejected: 0 }));
   api.refreshStatus();
+  // записи, застрявшие с временным id нового человека («Дал в долг» новому), — найти человека на сервере и переотправить
+  const healed = await healTempRefs().catch(() => 0);
+  if (healed) toast(`Переотправляю записей: ${healed} — человек уже есть на сервере`, { timeout: 5000 });
   api.flushQueue({ force: true });
   if (heal.merged || heal.rejected || heal.revived) toast(`Очередь: склеил дублей ${heal.merged}${heal.revived ? `, переотправляю ${heal.revived}` : ""}${heal.rejected ? `, отклонено ${heal.rejected}` : ""}`, { action: "Разобрать", timeout: 7000, onAction: () => queueSheet() });
   if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "127.0.0.1" || location.hostname === "localhost")) {

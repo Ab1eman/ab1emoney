@@ -127,6 +127,22 @@ function startsEntry(piece) {
   }
   return false;
 }
+/** Q №17 и идея 2: в одной записи вторая сумма («350 кофе 17 автобус») — это неразобранная часть. Возвращает текст
+ *  от второй суммы до конца куска или null. Правила «что считать суммой» — те же, что при делении по запятым. */
+export function extraPart(piece) {
+  const text = String(piece || ""), low = lowRu(text), words = accountWords();
+  let seen = 0;
+  for (const m of low.matchAll(AMOUNT_G)) {
+    const g = m.groups, marked = g.pre || g.post || g.mult;
+    if (!marked) {
+      NOT_A_SUM_AFTER.lastIndex = m.indices.groups.num[1];
+      if (words.has(g.num) || NOT_A_SUM_AFTER.test(low) || /[:/]$/.test(low.slice(0, m.index))) continue;
+    }
+    if (!(marked || numVal(g.num) >= 10)) continue;
+    if (++seen === 2) return text.slice(m.index).trim() || null;
+  }
+  return null;
+}
 /** текст куска без первой суммы (хвост карты суммой не считается) */
 function withoutAmount(piece) {
   const words = accountWords();

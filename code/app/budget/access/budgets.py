@@ -126,16 +126,19 @@ def list_for(conn: sqlite3.Connection, user: User) -> list[dict]:
     """Бюджеты в переключателе: свои участия; у админа — и все остальные как admin_view (§4.1)."""
     out, seen = [], set()
     default = default_for(conn, user)
+    owners = {r["budget_id"]: r["name"] for r in conn.execute(
+        "SELECT m.budget_id, u.name FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.role='owner'")}
     for r in conn.execute("SELECT b.*, m.role FROM memberships m JOIN budgets b ON b.id=m.budget_id "
                           "WHERE m.user_id=? AND b.status<>'archived' ORDER BY m.role='owner' DESC, m.id", (user.id,)):
         seen.add(r["id"])
         out.append({"id": r["public_id"], "name": r["name"], "role": r["role"],
-                    "is_default": default is not None and default.id == r["id"], "status": r["status"]})
+                    "is_default": default is not None and default.id == r["id"], "status": r["status"],
+                    "owner_name": owners.get(r["id"])})
     if user.is_admin:
         for r in conn.execute("SELECT * FROM budgets WHERE status<>'archived' ORDER BY id"):
             if r["id"] not in seen:
                 out.append({"id": r["public_id"], "name": r["name"], "role": "admin_view", "is_default": False,
-                            "status": r["status"]})
+                            "status": r["status"], "owner_name": owners.get(r["id"])})
     return out
 
 
@@ -180,9 +183,11 @@ def revoke(conn: sqlite3.Connection, actor: User, membership_id: int, channel: s
 
 
 def rename(conn: sqlite3.Connection, actor: User, budget: Budget, name: str, channel: str) -> None:
-    name = " ".join((name or "").split())[:60]
+    name = " ".join((name or "").split())
     if not name:
         raise ApiError(ErrorCode.VALIDATION_ERROR, "Проверь поля.", {"fields": {"name": "пустое название"}})
+    if len(name) > 60:
+        raise ApiError(ErrorCode.VALIDATION_ERROR, "Проверь поля.", {"fields": {"name": "не длиннее 60 знаков"}})
     conn.execute("UPDATE budgets SET name=? WHERE id=?", (name, budget.id))
     core.audit(conn, actor.id, channel, "budget.rename", f"budget:{budget.public_id}")
 

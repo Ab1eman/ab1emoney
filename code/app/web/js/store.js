@@ -84,7 +84,8 @@ function changed() {
   tmr = setTimeout(function run() { if (pressing) { tmr = setTimeout(run, 120); return; } subs.forEach(f => f()); }, 30);
 }
 export function overlay() { return OV; }
-let nextLocalId = -1 - Math.floor(Math.random() * 1000);
+// временные id уникальны и между перезапусками (карта «временный → настоящий» хранится долго): от текущего времени
+let nextLocalId = -Date.now();
 
 // после ответа ядра — свежие справочники (имена людей, остатки), чтобы правка сразу была видна везде
 let metaTmr;
@@ -435,10 +436,52 @@ export async function entityCreate(entity, path, body, obj, { label = "", client
   const key = uuid();
   if (clientId) body = { client_id: key, ...body };
   obj = { id: nextLocalId--, ...obj, client_id: key };
-  OV.push({ key, kind: "entity_new", pending: true, at: Date.now(), data: { entity, obj } });
+  const entry = { key, kind: "entity_new", pending: true, at: Date.now(), data: { entity, obj } };
+  OV.push(entry);
   save();
-  await api.apiSend("POST", path, body, { label, idempotencyKey: key });
+  // temp: очередь запомнит «временный id → id сервера» и подменит его в записях, которые на него ссылаются
+  const { done } = await api.apiSend("POST", path, body, { label, idempotencyKey: key, temp: obj.id });
+  // онлайн ждём настоящий id (долей секунды): форма, из которой человека выбрали, сразу получит id сервера.
+  // Офлайн/медленно — отдаём временный: очередь подменит его при отправке.
+  if (!api.isMock() && api.getOnline()) {
+    const r = await Promise.race([done.catch(() => null), new Promise(res => setTimeout(() => res(null), 2500))]);
+    const real = r?.data?.id;
+    if (Number.isInteger(real) && real > 0) { entry.data.obj = obj = { ...obj, id: real }; save(); }
+  }
   return obj;
+}
+/** Самопочинка: записи, застрявшие со временным id (до этой правки они уходили с person_id < 0 и отклонялись). */
+export async function healTempRefs() {
+  if (api.isMock()) return 0;
+  const items = await api.queueItems();
+  const stuck = items.filter(it => api.tempRefs(it).length);
+  if (!stuck.length) return 0;
+  await loadMeta({ fresh: true }).catch(() => {});
+  const uniq = (pool, name) => {
+    const n = String(name || "").trim().toLowerCase();
+    if (!n) return null;
+    const hit = [...pool].filter(x => !x.is_archived && String(x.display_name ?? x.name ?? "").trim().toLowerCase() === n);
+    return hit.length === 1 ? hit[0].id : null; // двое с одним именем — не гадаем
+  };
+  let n = 0;
+  for (const it of stuck) {
+    const ov = OV.find(x => x.key === it.key);
+    const d = ov?.data || {};
+    const names = { person_id: d.ev?.person_name ?? d.op?.person_name, account_id: d.op?.account_name, counter_account_id: undefined, category_id: d.op?.category_name };
+    for (const { field, tmp } of api.tempRefs(it)) {
+      const born = OV.find(x => x.kind === "entity_new" && x.data.obj.id === tmp);
+      const pool = field === "person_id" ? S.people.values() : field === "category_id" ? S.cat.values() : S.acc.values();
+      const real = uniq(pool, field === "person_id" ? (born?.data.obj.display_name ?? names.person_id) : names[field]);
+      if (real) api.rememberId(tmp, real, it.budget);
+    }
+    if (!api.tempRefs(it).length) {
+      // всё нашлось: снова в отправку, подмена id произойдёт при отправке
+      if (await api.patchItem(it.key, x => { x.state = "pending"; x.error = null; x.tries = 0; x.next_at = 0; })) n++;
+      if (ov) { ov.pending = true; ov.error = null; }
+    }
+  }
+  if (n) save();
+  return n;
 }
 export function newEntities(entity) {
   return OV.filter(e => e.kind === "entity_new" && e.data.entity === entity).map(e => ({ ...e.data.obj, _pending: e.pending }));

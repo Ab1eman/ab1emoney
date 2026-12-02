@@ -64,15 +64,23 @@ export function registerMeta(groups = [], iconList = null) {
 }
 // Цвет группы: выбранный в приложении (из палитры ниже) или цвет своей группы — из данных; у групп дерева по умолчанию
 // в базе лежат цвета начального набора — для них палитра B3 (читается на светлом и тёмном), пока пользователь не выбрал свой.
-const PALETTE_SET = new Set(Object.values(GROUP_COLORS).map(c => c.toLowerCase()));
+// B7 (Q: «цвет применялся только из палитры»): работает ЛЮБОЙ выбранный цвет — палитра или свой (#RRGGBB). «По умолчанию»
+// узнаётся по цветам начального набора из базы (SEED_COLORS, services/bootstrap.py): у групп дерева по умолчанию они
+// заменяются палитрой B3, у своих групп — остаются как есть.
+export const PALETTE_SET = new Set(Object.values(GROUP_COLORS).map(c => c.toLowerCase()));
+const SEED_COLORS = new Set(["#e07a5f", "#3d85c6", "#6aa84f", "#8e7cc3", "#f1c232", "#e69138", "#45818e", "#999999",
+  "#a61c00", "#666666", "#0b5394", "#16a085", "#b7b7b7", "#38761d", "#c27ba0"]);
+const HEX6 = /^#[0-9a-f]{6}$/i;
+/** выбран ли цвет группы в приложении (иначе — «по умолчанию» = цвета начального набора и пусто) */
+export function isChosenColor(c) { return HEX6.test(String(c || "")) && !SEED_COLORS.has(String(c).toLowerCase()); }
+export const isPaletteColor = isChosenColor;          // прежнее имя: теперь это «любой выбранный цвет», не только палитра
 export function groupColor(code, fallback) {
   const fb = typeof fallback === "string" && fallback.startsWith("#") ? fallback : "";
   const data = (META_GROUP.get(code)?.color || fb).toLowerCase();
-  if (data && (PALETTE_SET.has(data) || !GROUP_COLORS[code])) return data;
+  if (isChosenColor(data)) return data;
+  if (data && !GROUP_COLORS[code]) return data;
   return GROUP_COLORS[code] || data || fallback || "#8E98A6";
 }
-/** выбран ли цвет группы в приложении (иначе — «по умолчанию») */
-export function isPaletteColor(c) { return !!c && PALETTE_SET.has(String(c).toLowerCase()); }
 /** Код группы категории — из дерева (после переезда категории в другую группу начало кода с группой не совпадает). */
 export function catGroupCode(code) { return META_CAT.get(code)?.group?.code || (code || "").split(".")[0]; }
 /** Значки, которые можно выбрать категории: список ядра (meta.category_icons — сверен с icons.js тестом ядра);

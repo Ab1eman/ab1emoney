@@ -15,6 +15,7 @@
 // GET: сеть, при сбое — последний ответ из IndexedDB (лента 2 месяцев, meta и т.п. доступны офлайн).
 import { tg } from "./tg.js";
 import { uuid, fmtNum } from "./format.js";
+import { createMockAccounts } from "./mockaccounts.js";
 
 export const MOCK_PARAM = "mock";
 const MOCK_KEY = "budget_mock";
@@ -148,6 +149,8 @@ async function loadJson(url) {
   if (!jsonCache.has(url)) jsonCache.set(url, fetch(url).then(r => { if (!r.ok) throw new ApiError(404, { code: "not_found" }); return r.json(); }).catch(e => { jsonCache.delete(url); throw e instanceof ApiError ? e : new ApiError(0, { code: "network" }); }));
   return jsonCache.get(url);
 }
+// моки аккаунтов: имя человека и название бюджета — в одном месте, /me и /access собираются из него (B7)
+const mockAcc = createMockAccounts({ loadJson: u => loadJson(u).then(structuredClone), ApiError, examples: EX + "accounts/" });
 function toQs(q) {
   const p = new URLSearchParams();
   Object.entries(q || {}).forEach(([k, v]) => { if (v !== undefined && v !== null && v !== "") p.set(k, v); });
@@ -205,6 +208,8 @@ export function invalidate(...prefixes) {
 // ------------------------------------------------------------------ моки GET
 async function mockGet(path, q) {
   await new Promise(r => setTimeout(r, 90)); // чтобы были видны скелетоны
+  const acc = await mockAcc.get(path);       // me / access — из общего состояния моков аккаунтов
+  if (acc !== undefined) return acc;
   const routes = await loadJson(FIX + "routes.json");
   const base = `GET /api/v1/${path}`;
   let key = q && routes[`${base}?${q}`] ? `${base}?${q}` : null;
@@ -278,7 +283,60 @@ function sig(method, path, body) {
   return `${method} ${path} ${JSON.stringify(b)}`;
 }
 const DUP_MS = 4000;
-export async function apiSend(method, path, body, { idempotencyKey, label = "" } = {}) {
+// ------------------------------------------------------------------ временные id (id < 0) → настоящие
+// Новый человек/счёт/категория, созданные прямо в форме, получают на клиенте временный отрицательный id. Запись, которая
+// на него ссылается («Дал в долг» новому человеку), уходит в очередь с этим id. Когда ядро создало сущность, запоминаем
+// «временный → настоящий» (localStorage, переживает перезагрузку) и подменяем id в ещё не отправленных записях
+// непосредственно перед отправкой: и в теле (`*_id`, в т.ч. вложенные), и в адресе (`people/-517/…`).
+const IDMAP = "budget_idmap";
+const readIdMap = () => { try { return JSON.parse(localStorage.getItem(IDMAP) || "{}"); } catch { return {}; } };
+export function rememberId(tmp, real, bid = budgetId) {
+  if (!(tmp < 0) || !(real > 0)) return;
+  const m = readIdMap();
+  m[`${bid || ""}:${tmp}`] = real;
+  const keys = Object.keys(m);
+  for (const k of keys.slice(0, Math.max(0, keys.length - 500))) delete m[k]; // храним последние 500
+  try { localStorage.setItem(IDMAP, JSON.stringify(m)); } catch {}
+}
+const REF_WHAT = { person_id: "человека", account_id: "счёт", counter_account_id: "счёт", to_account_id: "счёт", category_id: "категорию" };
+function remapIds(x, bid, map, found) {
+  if (Array.isArray(x)) return x.map(v => remapIds(v, bid, map, found));
+  if (!x || typeof x !== "object") return x;
+  const o = {};
+  for (const [k, v] of Object.entries(x)) {
+    if (k in REF_WHAT && Number.isInteger(v) && v < 0) {
+      const r = map[`${bid}:${v}`];
+      if (r != null) o[k] = r; else { o[k] = v; found.push({ field: k, tmp: v }); }
+    } else o[k] = remapIds(v, bid, map, found);
+  }
+  return o;
+}
+/** Подменить временные id в записи очереди; вернуть {changed, unresolved:[{field,tmp}]}. */
+export function resolveRefs(it) {
+  const map = readIdMap(), bid = it.budget || "", found = [];
+  const body = remapIds(it.body, bid, map, found);
+  // только справочники, которые можно создать на месте (людей/счета/категории); id у записей (operations/-5) не трогаем
+  const path = String(it.path).replace(/(^|\/)(people|accounts|categories)\/(-\d+)(?=\/|\?|$)/g, (m, pre, coll, n) => {
+    const r = map[`${bid}:${n}`];
+    if (r != null) return `${pre}${coll}/${r}`;
+    found.push({ field: coll === "people" ? "person_id" : coll === "accounts" ? "account_id" : "category_id", tmp: Number(n) });
+    return m;
+  });
+  const changed = JSON.stringify(body) !== JSON.stringify(it.body) || path !== it.path;
+  if (changed) { it.body = body; it.path = path; }
+  return { changed, unresolved: found };
+}
+/** Какие временные id ещё висят в записи (без изменений в очереди). */
+export function tempRefs(it) { return resolveRefs({ ...it }).unresolved; }
+/** Изменить запись очереди «на месте» (самопочинка). */
+export async function patchItem(key, mutate) {
+  const it = (await qAll()).find(i => i.key === key);
+  if (!it) return false;
+  mutate(it); await qPut(it); emit(); return true;
+}
+const ENT_WHAT = { person: "человек", account: "счёт", category: "категория", template: "шаблон", obligation: "обязательный платёж" };
+
+export async function apiSend(method, path, body, { idempotencyKey, label = "", temp } = {}) {
   guardWrite(path);
   const key = idempotencyKey || body?.client_id || uuid();
   // двойное нажатие: то же действие с тем же телом за 4 с, ещё не отправленное, — второй раз не ставим
@@ -292,7 +350,7 @@ export async function apiSend(method, path, body, { idempotencyKey, label = "" }
     return { key: twin.key, done, duplicate: true };
   }
   const it = {
-    key, method, path, body: body ?? null, label, idem: !body?.client_id, budget: budgetId || undefined,
+    key, method, path, body: body ?? null, label, idem: !body?.client_id, budget: budgetId || undefined, temp: temp ?? undefined,
     created_at: new Date().toISOString(), seq: Date.now() * 1000 + (seq++ % 1000), tries: 0, state: "pending",
   };
   await qPut(it);
@@ -397,6 +455,18 @@ export async function flushQueue({ force = false } = {}) {
         if (!f && it.next_at && it.next_at > Date.now()) { schedule(it.next_at); if (it.last_status === 0 || it.last_status === undefined) break; continue; }
         flushingKey = it.key;
         try {
+          if (!isMock()) {
+            // временные id → настоящие; если сущность ещё не создана — ждём её (она раньше в очереди) или объясняем, почему нельзя
+            const { changed, unresolved } = resolveRefs(it);
+            if (changed) await qPut(it);
+            if (unresolved.length) {
+              const tmps = unresolved.map(u => u.tmp);
+              const all = await qAll();
+              if (all.some(x => x.key !== it.key && x.state === "pending" && tmps.includes(x.temp) && (x.budget || "") === (it.budget || ""))) { flushingKey = null; continue; }
+              const what = REF_WHAT[unresolved[0].field] || "запись";
+              throw new ApiError(422, { code: "unknown_ref", message: `Не нашёл на сервере ${what}, которого вы только что добавили: он не сохранился. Нажмите «Изменить» и выберите ${what === "человека" ? "человека" : what === "счёт" ? "счёт" : "категорию"} заново, либо удалите запись.` });
+            }
+          }
           const send = () => (isMock() ? mockWrite(it)
             : net(it.method, `api/v1/${it.path}`, { body: it.body ?? undefined, hdr: { ...(it.idem ? { "Idempotency-Key": it.key } : {}), ...(it.budget ? { "X-Budget-Id": it.budget } : {}) } }));
           let resp;
@@ -416,7 +486,7 @@ export async function flushQueue({ force = false } = {}) {
             }
           }
           await qDel(it.key);
-          if (!isMock()) setOnline(true);
+          if (!isMock()) { setOnline(true); if (it.temp != null && Number.isInteger(resp?.data?.id)) rememberId(it.temp, resp.data.id, it.budget); }
           waiters.get(it.key)?.res(resp); waiters.delete(it.key);
           sentHandlers.forEach(f => f(it, resp));
         } catch (e) {
@@ -431,6 +501,10 @@ export async function flushQueue({ force = false } = {}) {
             schedule(it.next_at);
             if (e.status === 0) { setOnline(false); break; }
             continue;
+          }
+          // ссылка на несуществующую сущность — по-человечески, а не общее «Не найдено»
+          if (e.status === 404 && ENT_WHAT[e.details?.entity] && !String(e.message || "").includes("Нет ")) {
+            e.message = `Не найден ${ENT_WHAT[e.details.entity]}${e.details.id != null ? ` (№${e.details.id})` : ""}: его удалили или он не сохранился. Выберите другой в «Изменить» или удалите запись.`;
           }
           if (e.status >= 500 && !e.details) e.message = e.status === 501 ? "Сервер пока не умеет это сохранять" : `Сервер не смог сохранить (ошибка ${e.status})`;
           it.state = e.code === "version_conflict" ? "conflict" : "error";
@@ -479,7 +553,7 @@ export function formatMoney(minor) { return fmtNum(minor); }
 
 /** Сбросить локальные данные моков (кнопка в настройках). */
 export async function resetMockState() {
-  localStorage.removeItem(SEEN); localStorage.removeItem(LOG);
+  localStorage.removeItem(SEEN); localStorage.removeItem(LOG); mockAcc.reset();
   await idb("queue", "readwrite", s => s.clear());
   await idb("cache", "readwrite", s => s.clear());
   mem.clear(); emit();
@@ -490,7 +564,11 @@ export { emit as refreshStatus };
  *  где нужен ответ сервера сейчас (статус бота). Без сети — ошибка «нет связи», ничего не сохраняется. */
 export async function apiDirect(method, path, body) {
   if (method !== "GET") guardWrite(path);
-  if (isMock()) throw new ApiError(501, { code: "not_implemented", message: "На моках недоступно — нужно ядро" });
+  if (isMock()) {
+    const r = await mockAcc.write(method, path, body);           // имя и название бюджета — как на ядре
+    if (r !== undefined) { invalidate(path.split("/")[0]); invalidate("me"); invalidate("access"); return r; }
+    throw new ApiError(501, { code: "not_implemented", message: "На моках недоступно — нужно ядро" });
+  }
   const r = await net(method, `api/v1/${path}`, { body });
   invalidate(path.split("/")[0]);
   return r.data;

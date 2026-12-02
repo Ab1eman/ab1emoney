@@ -8,7 +8,9 @@ import { topbar, accIcon } from "./common.js";
 import { tg } from "../tg.js";
 import { applyThemePref, swInfo, applyUpdate } from "../app.js";
 import { BUILD } from "../version.js";
-import { accountsOn, isAdmin, readOnly, switcherRow } from "../accounts.js";
+import { accountsOn, isAdmin, readOnly, switcherRow, applyMe, onMeChange, canRenameBudget, budgetName } from "../accounts.js";
+
+const errText = e => (e?.details?.fields ? Object.values(e.details.fields)[0] : "") || e?.message || "Не получилось";
 
 export async function mount(el, params, ctx) {
   let backups = null, swLine = null;
@@ -34,7 +36,9 @@ export async function mount(el, params, ctx) {
 
       ${accountsOn() ? html`<div class="sec-title"><span>Аккаунт</span></div>
       <div class="card list">
-        ${row({ lead: html`<span class="more-ico">${ico("user", { size: 20 })}</span>`, title: S.me.user?.name || "Моё имя", sub: "как тебя видят в «Доступе» и журнале", act: "me-name", chevron: true })}
+        ${row({ lead: html`<span class="more-ico">${ico("user", { size: 20 })}</span>`, title: S.me.user?.name || "Моё имя", sub: "твоё имя: «Доступ», журнал, у тех, кто смотрит твой бюджет", act: "me-name", chevron: true })}
+        ${S.budget ? row({ lead: html`<span class="more-ico">${ico("wallet", { size: 20 })}</span>`, title: `Бюджет: «${budgetName()}»`,
+          sub: canRenameBudget() ? "название — тап, чтобы переименовать" : "название задаёт владелец бюджета", ...(canRenameBudget() ? { act: "budget-name", chevron: true } : {}) }) : ""}
         ${switcherRow()}
         ${isAdmin() ? row({ lead: html`<span class="more-ico">${ico("shield", { size: 20 })}</span>`, title: "Доступ", sub: "люди, кто что видит, приглашения, журнал", act: "access", chevron: true }) : ""}
         ${rem ? row({ lead: html`<span class="more-ico">${ico("bell", { size: 20 })}</span>`, title: "Напоминания в боте", sub: rem.enabled ? `в ${rem.time} · ${[rem.promises && "обещания", rem.incomes && "доходы", rem.obligations && "платежи", rem.credit && "кредитка"].filter(Boolean).join(", ") || "ничего не выбрано"}` : "выключены", act: "reminders", chevron: true }) : ""}
@@ -120,9 +124,22 @@ export async function mount(el, params, ctx) {
     if (a === "categories") ctx.go("#/categories");
     if (a === "access") ctx.go("#/access");
     if (a === "me-name") {
-      const name = await promptSheet({ title: "Моё имя", label: "Как тебя видят в «Доступе» и журнале", value: S.me?.user?.name || "", inputmode: "text" });
-      if (name && name.trim() && name.trim() !== S.me?.user?.name) {
-        try { await apiDirect("PATCH", "me", { name: name.trim() }); S.me.user.name = name.trim(); toast("Сохранил"); draw(); } catch (e) { toast(e.message || "Не получилось", { kind: "err" }); }
+      const name = await promptSheet({ title: "Моё имя", label: "Как тебя видят в «Доступе» и журнале", value: S.me?.user?.name || "", inputmode: "text", maxlength: 60, hint: "Имя одно на весь аккаунт: меняется везде сразу — в «Доступе», в журнале, в боте и у тех, кто смотрит твой бюджет." });
+      if (name === null) return;
+      const v = name.split(/\s+/).filter(Boolean).join(" ");
+      if (!v) { toast("Имя не может быть пустым", { kind: "err" }); return; }
+      if (v !== S.me?.user?.name) {
+        try { applyMe(await apiDirect("PATCH", "me", { name: v })); toast("Сохранил"); } catch (e) { toast(errText(e), { kind: "err" }); }
+      }
+    }
+    if (a === "budget-name") {
+      if (!canRenameBudget() || !S.budget) return;
+      const name = await promptSheet({ title: "Название бюджета", label: "Как называется этот бюджет (до 60 знаков)", value: budgetName(), inputmode: "text", maxlength: 60, hint: "Видно в переключателе бюджетов, в «Доступе», в приглашениях и в боте — у всех, у кого есть доступ." });
+      if (name === null) return;
+      const v = name.split(/\s+/).filter(Boolean).join(" ");
+      if (!v) { toast("Название не может быть пустым", { kind: "err" }); return; }
+      if (v !== budgetName()) {
+        try { applyMe(await apiDirect("PATCH", `access/budgets/${S.budget.id}`, { name: v })); toast("Сохранил"); } catch (e) { toast(errText(e), { kind: "err" }); }
       }
     }
     if (a === "me-link") linkSheet();
@@ -283,4 +300,5 @@ export async function mount(el, params, ctx) {
     swLine = html`${sw}${i.waiting ? html` · <button class="link-btn" data-act="update">есть новая — обновить</button>` : ""}`;
     draw();
   }).catch(() => {});
+  return onMeChange(draw);                      // имя или название бюджета поменяли (здесь, в «Доступе», на другом устройстве)
 }

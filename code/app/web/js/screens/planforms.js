@@ -31,7 +31,7 @@ export function obligationSheet(o, { onDone, month = thisMonth() } = {}) {
     body: html`${!isNew ? (o.paid_this_period
         ? html`<div class="note" style="align-items:center">${ico("checkCircle", { size: 18, cls: "pos" })}<span style="flex:1">Оплачено за ${fmtMonth(month).toLowerCase()}</span><button class="btn btn-sm" data-unpaid>Снять отметку</button></div>`
         : html`<button class="btn btn-lg btn-block btn-pos" data-paid>${ico("check", { size: 18 })} Оплачено за ${fmtMonth(month).toLowerCase()}</button>`) : ""}
-      <label class="field"><span class="field-label">Название</span><input class="input" name="title" value="${o.title}" placeholder="Claude Max" autocomplete="off"></label>
+      <label class="field"><span class="field-label">Название</span><input class="input" name="title" maxlength="60" value="${o.title}" placeholder="Claude Max" autocomplete="off"></label>
       <div class="form-2"><label class="field"><span class="field-label">Сумма</span><input class="input" name="amount" inputmode="decimal" value="${o.amount != null ? toInput(o.amount) : ""}" placeholder="пусто — не знаю"></label>
         <label class="field"><span class="field-label">Валюта</span>${curSelect(o.currency)}</label></div>
       <div class="form-2"><label class="field"><span class="field-label">Как часто</span><select class="select" name="kind">${Object.entries(KIND_LABEL).map(([k, v]) => html`<option value="${k}" ${k === o.kind ? raw("selected") : ""}>${v}</option>`)}</select></label>
@@ -85,7 +85,7 @@ export function incomeSheet(i, { onDone } = {}) {
   const st = { acc: i.account_id };
   const s = openSheet({
     title: isNew ? "Ожидаемый доход" : i.title,
-    body: html`<label class="field"><span class="field-label">Что</span><input class="input" name="title" value="${i.title}" placeholder="Микропроект" autocomplete="off"></label>
+    body: html`<label class="field"><span class="field-label">Что</span><input class="input" name="title" maxlength="60" value="${i.title}" placeholder="Микропроект" autocomplete="off"></label>
       <div class="form-2"><label class="field"><span class="field-label">Сумма</span><input class="input" name="amount" inputmode="decimal" value="${i.amount != null ? toInput(i.amount) : ""}"></label>
         <label class="field"><span class="field-label">Валюта</span>${curSelect(i.currency)}</label></div>
       <div class="form-2"><label class="field"><span class="field-label">Ждать с</span><input class="input" type="date" name="from" value="${i.window_from || ""}"></label>
@@ -166,7 +166,7 @@ export function incomePlanSheet(pl, { onDone } = {}) {
   const st = { acc: pl.account_id };
   const s = openSheet({
     title: isNew ? "Постоянный доход" : pl.title,
-    body: html`<label class="field"><span class="field-label">Что</span><input class="input" name="title" value="${pl.title}" placeholder="Зарплата" autocomplete="off"></label>
+    body: html`<label class="field"><span class="field-label">Что</span><input class="input" name="title" maxlength="60" value="${pl.title}" placeholder="Зарплата" autocomplete="off"></label>
       <div class="form-2"><label class="field"><span class="field-label">Сумма</span><input class="input" name="amount" inputmode="decimal" value="${pl.amount != null ? toInput(pl.amount) : ""}"></label>
         <label class="field"><span class="field-label">Валюта</span>${curSelect(pl.currency)}</label></div>
       <div class="form-2"><label class="field"><span class="field-label">Каждый месяц с числа</span><input class="input" name="from" inputmode="numeric" value="${pl.day_from || ""}"></label>
@@ -199,7 +199,7 @@ export function purchaseSheet(p, { onDone, month = thisMonth() } = {}) {
   const st = { cat: p.category_id };
   const s = openSheet({
     title: isNew ? "Планирую купить" : p.title,
-    body: html`<label class="field"><span class="field-label">Что</span><input class="input" name="title" value="${p.title}" placeholder="Ноутбук" autocomplete="off"></label>
+    body: html`<label class="field"><span class="field-label">Что</span><input class="input" name="title" maxlength="60" value="${p.title}" placeholder="Ноутбук" autocomplete="off"></label>
       <label class="field"><span class="field-label">Примерно сколько, сом</span><input class="input input-lg" name="amount" inputmode="decimal" value="${p.amount != null ? toInput(p.amount) : ""}" placeholder="пусто — пока не знаю"></label>
       <label class="field"><span class="field-label">Месяц</span><input class="input" type="month" name="month" value="${p.target_month || ""}"></label>
       <button class="pick" data-cat>${catIco(S.cat.get(st.cat)?.code, S.catGroup.get(st.cat)?.code, { size: 36 })}<span class="pick-main"><small>Категория</small><span data-catname>${S.cat.get(st.cat)?.name || "выбрать"}</span></span>${ico("chevR", { size: 18 })}</button>

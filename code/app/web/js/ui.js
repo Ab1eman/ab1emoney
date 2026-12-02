@@ -253,6 +253,23 @@ function dropSheetEntry() {
     if (location.hash === hash && history.state?.sheet) history.back();
   }, 0);
 }
+/** Q №22: сменить экран из открытой шторки без лишней записи истории. Служебная запись шторки (того же адреса) при обычном
+ *  переходе осталась бы между экранами — «Назад» один раз уходил бы впустую. Закрываем все шторки, снимаем запись
+ *  (history.back), и только после popstate выполняем переход. */
+export function closeSheetsThen(then) {
+  if (!sheets.length) { then(); return; }
+  clearTimeout(dropTimer);
+  const had = sheetEntry && history.state?.sheet;
+  popClosing = true;
+  try { while (sheets.length) sheets[sheets.length - 1].close("back"); } finally { popClosing = false; }
+  sheetEntry = false;
+  if (!had) { then(); return; }
+  let done = false;
+  const once = () => { if (done) return; done = true; clearTimeout(t); window.removeEventListener("popstate", once); then(); };
+  const t = setTimeout(once, 400);                     // popstate не пришёл (бывает в Telegram) — не зависаем
+  window.addEventListener("popstate", once);
+  history.back();
+}
 window.addEventListener("popstate", () => {
   if (!sheetEntry || history.state?.sheet) return;   // не наша запись / мы всё ещё на ней
   sheetEntry = false;
@@ -355,12 +372,12 @@ export function confirmSheet({ title, text, ok = "Да", danger = false }) {
 }
 
 /** Простая форма ввода суммы/текста в листе. */
-export function promptSheet({ title, label, value = "", inputmode = "decimal", placeholder = "", ok = "Сохранить", hint = "" }) {
+export function promptSheet({ title, label, value = "", inputmode = "decimal", placeholder = "", ok = "Сохранить", hint = "", maxlength = 1000 }) {
   return new Promise(res => {
     let answered = false;
     const s = openSheet({
       title, body: html`<label class="field"><span class="field-label">${label}</span>
-        <input class="input input-lg" inputmode="${inputmode}" value="${value}" placeholder="${placeholder}" autocomplete="off"></label>
+        <input class="input input-lg" inputmode="${inputmode}" value="${value}" placeholder="${placeholder}" autocomplete="off" maxlength="${maxlength}"></label>
         ${hint ? html`<p class="field-hint">${hint}</p>` : ""}
         <button class="btn btn-primary btn-lg btn-block" data-ok>${ok}</button>`,
       onClose: () => { if (!answered) res(null); },

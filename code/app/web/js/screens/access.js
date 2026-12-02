@@ -4,7 +4,7 @@
 import { html, render, ico, row, badge, seg, on, toast, openSheet, confirmSheet, empty, chip } from "../ui.js";
 import { apiGet, apiDirect, isMock } from "../api.js";
 import { topbar } from "./common.js";
-import { isAdmin } from "../accounts.js";
+import { isAdmin, refreshMe } from "../accounts.js";
 import { tg } from "../tg.js";
 
 const LOGIN = { tg: "Телеграм", email: "почта" };
@@ -37,8 +37,16 @@ export async function mount(el, params, ctx) {
     draw();
   }
   async function act(method, path, body, okMsg) {
-    if (isMock()) { toast("На моках «Доступ» не меняется — нужно ядро", { kind: "err" }); return null; }
-    try { const r = await apiDirect(method, path, body); if (okMsg) toast(okMsg, { timeout: 2000 }); tg.haptic?.("success"); await load(); return r ?? {}; }
+    // на моках работают только имя человека и название бюджета (общее состояние, как на ядре); остальное — нужно ядро
+    if (isMock() && !(method === "PATCH" && (/^access\/budgets\//.test(path) || (/^access\/users\//.test(path) && body?.name !== undefined)))) {
+      toast("На моках «Доступ» не меняется — нужно ядро", { kind: "err" }); return null;
+    }
+    try {
+      const r = await apiDirect(method, path, body);
+      if (okMsg) toast(okMsg, { timeout: 2000 }); tg.haptic?.("success");
+      await Promise.all([load(), refreshMe()]);         // имя или название поменяли тут — Настройки, переключатель и плашка узнают сразу
+      return r ?? {};
+    }
     catch (e) { toast(why(e), { kind: "err", timeout: 4500 }); throw e; }
   }
   const users = () => data?.users || [];
@@ -190,7 +198,7 @@ export async function mount(el, params, ctx) {
     if (a === "rename-budget") {
       const bud = (data.budgets || []).find(x => x.id === b.dataset.id); if (!bud) return;
       const { promptSheet } = await import("../ui.js");
-      const name = await promptSheet({ title: "Название бюджета", label: `Сейчас: «${bud.name}»`, value: bud.name, inputmode: "text" });
+      const name = await promptSheet({ title: "Название бюджета", label: `Сейчас: «${bud.name}» (до 60 знаков)`, value: bud.name, inputmode: "text", maxlength: 60 });
       if (name && name.trim() && name.trim() !== bud.name) { try { await act("PATCH", `access/budgets/${bud.id}`, { name: name.trim() }, "Переименовал"); } catch {} }
     }
   });

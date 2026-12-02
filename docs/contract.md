@@ -436,11 +436,11 @@ Docker и деплой — потом (§1.4).
 ### 4.19 Аккаунты: API *(пп. 28–28а)* — модели в `schemas.py`, примеры в `docs/examples/accounts/` (+ `index.json`)
 | Метод и путь | Политика | Тело | Ответ | Ошибки |
 |---|---|---|---|---|
-| GET `/me` | user | — | `MeOut`: `auth_mode`, `user {id, name, email, tg_user_id, is_admin}`, `budgets[]` (`MeBudgetOut`: `id`, `name`, `role` owner/viewer/admin_view, `is_default`, `status`), `current_budget` | 403 `not_invited`, `setup_required` |
-| PATCH `/me` | user | `MePatch {name}` | `MeOut` | 422 |
+| GET `/me` | user | — | `MeOut`: `auth_mode`, `user {id, name, email, tg_user_id, is_admin}`, `budgets[]` (`MeBudgetOut`: `id`, `name`, `role` owner/viewer/admin_view, `is_default`, `status`, `owner_name` — имя владельца бюджета из `users.name`, чтобы смотрящий видел «чей» бюджет), `current_budget` | 403 `not_invited`, `setup_required` |
+| PATCH `/me` | user | `MePatch {name}` — имя человека одно на аккаунт (`core.users.name`), видно везде сразу: `/me`, `/access/*`, журнал, бот, смотрящие | `MeOut` | 422 `name`: пустое или длиннее 60 знаков (раньше длинное молча обрезалось) |
 | POST `/me/link` | user | — | `LinkOut {links.telegram, links.web, expires_at}` 201 — второй способ входа для себя (24 ч, один раз): `web` (`{BASE}/join/<токен>` за Access) привязывает почту, `telegram` (`t.me/<бот>?start=inv_<токен>`) — Telegram id; так админ локальной установки получает вход через бота | — |
 | GET `/access/budgets` | user | — | `Page[MeBudgetOut]` | — |
-| PATCH `/access/budgets/{id}` | user (владелец или админ) | `BudgetPatch {name}` | `MeOut` | 404 `entity=budget`, 403 `owner_only` |
+| PATCH `/access/budgets/{id}` | user (владелец или админ) | `BudgetPatch {name}` — 1–60 знаков | `MeOut` | 404 `entity=budget` (чужой бюджет — как несуществующий), 403 `owner_only` (смотрящий), 422 `name` (пустое / длиннее 60) |
 | GET `/join/{token}` | invitee | — | `JoinPreviewOut {label, kind, invited_by, grant_budget, expires_at}` | 404 `entity=invite` |
 | POST `/join` | invitee | `JoinIn {token}` | `MeOut` (уже пользователь) | 404 `entity=invite` (неверный, просроченный, отозванный, использованный — не различаются), 403 `no_identity` |
 | POST `/setup` | invitee | `SetupIn {code, name?}` | `MeOut` (первый админ и его бюджет) | 403 `bad_setup_code` |
@@ -535,7 +535,7 @@ Docker и деплой — потом (§1.4).
 |---|---|---|---|---|
 | GET `/health` | — | `HealthOut` | — | `health.get.response` |
 | GET `/me` и аккаунты — §4.19 | — | `MeOut` | 401, 403 | `me.get.response`, `accounts/*` |
-| POST `/auth/pin` | `PinIn` | `MeOut` + кука | 401 `auth_invalid`, 429-подобная пауза = 401 с `details.retry_after` | `auth.pin.*` |
+| POST `/auth/pin` | `PinIn` | `MeOut` + кука (`user` читается из `core` — первый админ, имя не зашито) | 401 `auth_invalid`, 429-подобная пауза = 401 с `details.retry_after` | `auth.pin.*` |
 | GET `/meta` | — | `MetaOut` — всё для офлайна: счета с остатками, дерево категорий, типы с подписями, люди кратко, шаблоны, настройки, курс | — | `meta.get.response`, полный мок `fixtures/api/meta.json` |
 | GET `/settings` · PATCH `/settings` | `SettingsPatch` | `SettingsOut` | 422 | `settings.*` |
 | GET `/settings/telegram` · PATCH · PUT `/settings/telegram/token` · DELETE *(п. 25, §4.17)* | `TelegramSettingsPatch` / `TelegramTokenIn` | `TelegramSettingsOut` | 403 (из Mini App), 422 `invalid_token`, 503 `telegram_unavailable` | `telegram.*` |

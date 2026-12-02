@@ -6,7 +6,7 @@ import { savingsAccount, freeAccount } from "../store.js";
 import { readOnly, budgetName } from "../accounts.js";
 import { S, hasFeature, accounts, accShort, createOp, useTemplate, undoCreate, feeFor, last, setLast, bumpCat, catByCode, allPeople, applyOps, onChange, incomeGroup, incomeGroups, liveCat, expenseGroups } from "../store.js";
 import { apiGet, apiPost, isMock } from "../api.js";
-import { localParse } from "../quickparse.js";
+import { localParse, extraPart } from "../quickparse.js";
 import { tg } from "../tg.js";
 import { topbar, keypadHtml, pressKey, displayAmount, pickCategory, pickAccount, pickPerson, opRow, opSheet, accIcon, collapseTransfers, transferSheet } from "./common.js";
 import { TYPE_VIEW, catEmoji, groupColor } from "../cats.js";
@@ -259,8 +259,17 @@ export async function mount(el, params, ctx) {
     } catch { host.innerHTML = ""; }
   }
 
+  // Q идея 1: Enter / «Сохранить» / тап по категории без суммы — не молчать, а сказать, чего не хватает
+  function pulseAmount() { const av = $(".amount-box", el); av?.classList.add("pulse"); setTimeout(() => av?.classList.remove("pulse"), 700); }
+  function whyNot() {
+    const m = !amount() ? "Сначала сумма" : needCat() && !st.cat ? "Выбери категорию" : needPerson() && !st.person ? "Выбери человека"
+      : ["transfer", "saving"].includes(st.type) && !(st.to && st.to !== st.acc) ? "Выбери счёт «Куда»" : "";
+    if (!m) return;
+    toast(m, { timeout: 1800, kind: "err" });
+    if (!amount()) pulseAmount();
+  }
   async function save() {
-    if (!canSave()) { tg.haptic("error"); return; }
+    if (!canSave()) { tg.haptic("error"); whyNot(); return; }
     const a = amount();
     const body = { type: st.type, amount: signed(), account_id: st.acc };
     body.currency = st.cur; // явно: сумма введена в этой валюте
@@ -359,6 +368,7 @@ export async function mount(el, params, ctx) {
     const id = Number(b.dataset.cat);
     st.cat = st.cat === id ? null : id; tg.haptic("select");
     updateGrid();
+    if (st.cat && !amount()) { toast("Сначала сумма", { timeout: 1500, kind: "err" }); pulseAmount(); }
   });
   on(el, "click", "[data-person]", b => selectPerson(Number(b.dataset.person)));
   function selectPerson(id) {
@@ -443,12 +453,14 @@ export async function mount(el, params, ctx) {
     let res;
     try { res = isMock() || !navigator.onLine ? localParse(ta.value, { account_id: st.acc }) : await apiPost("quick/parse", { text: ta.value }); }
     catch { res = localParse(ta.value, { account_id: st.acc }); }
-    st.drafts = res.drafts.map(d => ({ ...d, _ok: false }));
+    // ничего не пропадает молча (Q №17, идея 2): вторая сумма внутри записи и куски, которые ядро не поняло, — на виду
+    st.drafts = res.drafts.map(d => ({ ...d, _ok: false, extra: extraPart(d.text) }));
+    st.unparsed = res.unparsed || null;
     drawDrafts();
   }
   function drawDrafts() {
     const host = $("[data-drafts]", el);
-    render(host, html`${(st.drafts || []).map((d, i) => draftCard(d, i))}
+    render(host, html`${st.unparsed ? html`<div class="note warn" style="margin-bottom:8px">${ico("alert", { size: 18 })}<span>Не разобрал: «${st.unparsed}» — этого нет в записях ниже. Допиши отдельной строкой.</span></div>` : ""}${(st.drafts || []).map((d, i) => draftCard(d, i))}
       ${st.drafts?.filter(d => !d._ok).length > 1 ? html`<button class="btn btn-primary btn-lg btn-block" data-dall>${ico("check", { size: 18 })} Записать все (${st.drafts.filter(d => !d._ok).length})</button>` : ""}`);
   }
   function draftCard(d, i) {
@@ -462,6 +474,7 @@ export async function mount(el, params, ctx) {
         <div class="row-main"><div class="row-title">${TYPE_VIEW[d.type].short}${p ? ` · ${p.display_name}` : ""}</div><div class="row-sub">«${d.text}»</div></div>
         ${d.amount ? amt(d.amount, { cur: d.currency }) : html`<span class="badge warn">нет суммы</span>`}</div>
       ${d.fee ? html`<div class="row-sub" style="margin:6px 0 0 52px">+3% = ${money(d.fee)}${freeAccount() ? ` · с «${freeAccount().name}» бесплатно` : ""}</div>` : ""}
+      ${d.extra ? html`<div class="note warn draft-extra" style="margin-top:8px">${ico("alert", { size: 18 })}<span>Не разобрал: «${d.extra}» — вторая сумма в этой записи не учтена.</span><button class="btn btn-sm" data-dsplit="${i}">Отдельной записью</button></div>` : ""}
       <div class="chips wrap draft-chips">
         ${d.type === "expense" || d.type === "income" ? html`${[d.category_id, ...(d.category_alternatives || [])].filter(Boolean).slice(0, 4).map(id => chip(S.cat.get(id)?.name, { on: id === d.category_id, act: "dcat", val: `${i}:${id}`, emoji: catEmoji(S.cat.get(id)?.code) }))}${chip("другая…", { act: "dcatmore", val: i, cls: "dashed" })}` : ""}
         ${(d.person_candidates || []).length ? d.person_candidates.map(id => chip(allPeople().find(x => x.id === id)?.display_name, { on: id === d.person_id, act: "dp", val: `${i}:${id}` })) : ""}
@@ -477,6 +490,21 @@ export async function mount(el, params, ctx) {
   on(el, "click", "[data-act=dpmore]", async b => { const i = Number(b.dataset.val); const id = await pickPerson({}); if (id) { st.drafts[i].person_id = id; drawDrafts(); } });
   on(el, "click", "[data-act=dacc]", async b => { const i = Number(b.dataset.val); const id = await pickAccount({ selected: st.drafts[i].account_id }); if (id) { st.drafts[i].account_id = id; drawDrafts(); } });
   on(el, "click", "[data-dno]", b => { st.drafts.splice(Number(b.dataset.dno), 1); drawDrafts(); });
+  // «Отдельной записью»: неразобранную часть разобрать как новую запись сразу после этой, из исходной убрать
+  on(el, "click", "[data-dsplit]", async b => {
+    const i = Number(b.dataset.dsplit), d = st.drafts[i];
+    if (!d?.extra) return;
+    const part = d.extra;
+    let more;
+    try { more = isMock() || !navigator.onLine ? localParse(part, { account_id: st.acc }) : await apiPost("quick/parse", { text: part }); }
+    catch { more = localParse(part, { account_id: st.acc }); }
+    const first = String(d.text).indexOf(part);
+    d.text = (first > 0 ? String(d.text).slice(0, first) : d.text).replace(/[,;\s]+$/, "");
+    if (d.comment && d.comment.includes(part)) d.comment = d.comment.replace(part, "").replace(/[,;\s]+$/, "").trim() || null;
+    d.extra = null;
+    st.drafts.splice(i + 1, 0, ...more.drafts.map(x => ({ ...x, _ok: false, extra: extraPart(x.text) })));
+    drawDrafts();
+  });
   on(el, "click", "[data-dok]", b => commitDraft(Number(b.dataset.dok)));
   on(el, "click", "[data-dall]", async () => { for (let i = 0; i < st.drafts.length; i++) if (!st.drafts[i]._ok) await commitDraft(i, true); });
   async function commitDraft(i, quiet) {
@@ -506,7 +534,7 @@ export async function mount(el, params, ctx) {
     let k = null;
     if (/^[0-9]$/.test(e.key)) k = e.key; else if (e.key === "," || e.key === ".") k = ","; else if (e.key === "Backspace") k = "back";
     if (k) { st.text = pressKey(st.text, k); updateAmountOnly(); e.preventDefault(); }
-    if (e.key === "Enter" && canSave()) { e.preventDefault(); save(); }
+    if (e.key === "Enter") { e.preventDefault(); if (canSave()) save(); else whyNot(); }
   };
   document.addEventListener("keydown", onKey);
   return () => { off(); document.removeEventListener("keydown", onKey); removeEventListener("resize", onVp); removeEventListener("budget:viewport", onVp); wideMQ.removeEventListener?.("change", onWide); if (!panel) tg.main(null); };

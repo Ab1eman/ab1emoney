@@ -6,6 +6,7 @@ import sqlite3
 from fastapi import APIRouter, Request
 
 from budget import __version__, schemas as S, timeutil
+from budget.access import users
 from budget.access.policy import policy
 from budget.api import common as api
 from budget.auth import lan_pin
@@ -45,8 +46,15 @@ def pin(request: Request, body: S.PinIn):
         raise common.invalid({"pin": "вход по PIN выключен"}, "Вход по PIN не используется.")
     client = request.client.host if request.client else "?"
     request.app.state.auth.pins.check(client, body.pin, config.lan_pin)
+    # имя — из core (единственный источник, B7): вход по PIN = первый админ, а не слово «Владелец» из кода
+    with request.app.state.access.core.read() as conn:
+        admin = users.first_admin(conn)
     response = api.respond(S.MeOut, {"auth_mode": "lan_pin",
-                                     "user": {"name": "Владелец", "email": None, "tg_user_id": None}})
+                                     "user": {"id": admin.id if admin else None,
+                                              "name": admin.name if admin else "Владелец",
+                                              "email": admin.email if admin else None,
+                                              "tg_user_id": admin.tg_user_id if admin else None,
+                                              "is_admin": bool(admin and admin.is_admin)}})
     response.set_cookie(lan_pin.COOKIE_NAME, lan_pin.make_cookie(config.secret_key, config.lan_pin),
                         max_age=lan_pin.COOKIE_DAYS * 86400, httponly=True, samesite="strict",
                         path=f"{config.base_path}/")

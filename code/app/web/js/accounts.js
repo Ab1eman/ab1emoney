@@ -3,19 +3,18 @@
 // заголовка X-Budget-Id нет, ключи кэша и устройства прежние.
 import * as api from "./api.js";
 import { S } from "./store.js";
-import { html, ico, row, badge, toast, openSheet } from "./ui.js";
+import { html, ico, row, badge, toast, openSheet, render } from "./ui.js";
 
 const ROLE = { owner: "мой", viewer: "только просмотр", admin_view: "просмотр админа" };
 
 /** GET /me → {user, budgets, current_budget} | null (ядро без аккаунтов). 403 not_invited — бросает дальше. */
 async function fetchMe() {
   if (api.isMock()) {
-    // моки: аккаунты включаются ?accounts=1 (запоминается), пример — docs/examples/accounts/me.get.response.json
+    // моки: аккаунты включаются ?accounts=1 (запоминается); /me собирается из общего состояния моков (имя, названия)
     const p = new URLSearchParams(location.search).get("accounts");
     if (p === "1") localStorage.setItem("mock_accounts", "1"); else if (p === "0") localStorage.removeItem("mock_accounts");
     if (localStorage.getItem("mock_accounts") !== "1") return null;
-    const r = await fetch("../../../docs/examples/accounts/me.get.response.json");
-    return r.ok ? r.json() : null;
+    try { return await api.apiGet("me", {}, { fresh: true }); } catch { return null; }
   }
   try { return await api.apiGet("me", {}, { fresh: true }); }
   catch (e) {
@@ -39,6 +38,44 @@ export async function initAccounts() {
   document.documentElement.classList.toggle("ro", readOnly());
   return me;
 }
+
+/** Новый ответ GET /me (или PATCH me / access/budgets, которые отдают тот же MeOut): обновить всё, что приложение
+ *  держит в памяти — S.me, открытый бюджет, роль, переключатель и плашку, — и сообщить экранам (B7: одно имя везде).
+ *  Копий имени в приложении нет: показывается только то, что лежит в S.me. */
+export function applyMe(me) {
+  if (!me || !Array.isArray(me.budgets)) return;
+  S.me = me;
+  const cur = me.budgets.find(b => b.id === api.currentBudget());
+  if (cur) { S.budget = cur; S.role = cur.role; }
+  document.documentElement.classList.toggle("ro", readOnly());
+  repaintAccounts();
+  document.dispatchEvent(new CustomEvent("budget:me"));
+}
+/** Перечитать GET /me и разнести по экранам: после правки имени/названия, при возврате на вкладку. */
+export async function refreshMe() {
+  if (!S.me) return null;
+  try { const me = await fetchMe(); if (me) applyMe(me); return me; }
+  catch { return null; }                                         // нет сети — остаётся прежнее, ничего не ломаем
+}
+/** Подписка на «имя или бюджет изменились» (экран перерисовывается сам); возвращает отписку. */
+export function onMeChange(fn) {
+  document.addEventListener("budget:me", fn);
+  return () => document.removeEventListener("budget:me", fn);
+}
+function repaintAccounts() {
+  const slot = document.getElementById("budget-slot");
+  if (slot) render(slot, sidebarSwitcher());
+  document.querySelectorAll(".ro-bar b").forEach(b => { b.textContent = budgetName(); });
+}
+// имя или название поменяли с другого устройства — подтянуть при возврате на вкладку (не чаще раза в минуту)
+{
+  let last = Date.now();
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden || !S.me || Date.now() - last < 60000) return;
+    last = Date.now(); refreshMe();
+  });
+}
+export const canRenameBudget = () => !!S.me && (S.role === "owner" || !!S.me.user?.is_admin);
 
 export const accountsOn = () => !!S.me;
 /** Бюджет только для просмотра (чужой по выдаче или просмотр админа): записи нет. */
@@ -68,7 +105,7 @@ export function switchSheet() {
     title: "Чей бюджет смотрю",
     body: html`<div class="card list sheet-list">${list.map(b => row({
       lead: html`<span class="more-ico">${ico(b.role === "owner" ? "wallet" : "eye", { size: 20 })}</span>`,
-      title: b.name, sub: ROLE[b.role] || b.role, side: b.id === api.currentBudget() ? badge("открыт", "accent") : "",
+      title: b.name, sub: [ROLE[b.role] || b.role, b.role !== "owner" ? b.owner_name : ""].filter(Boolean).join(" · "), side: b.id === api.currentBudget() ? badge("открыт", "accent") : "",
       act: "pick-budget", attrs: `data-id="${String(b.id).replace(/[^\w-]/g, "")}"` }))}</div>
       ${list.some(b => b.role !== "owner") ? html`<p class="field-hint">Чужой бюджет открывается только для просмотра: записывать в нём нельзя.</p>` : ""}`,
   });

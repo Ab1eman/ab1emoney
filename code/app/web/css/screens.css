@@ -514,6 +514,11 @@ body[data-route="setup"] .tabbar { display: none; }
 .color-row { display: flex; flex-wrap: wrap; gap: 8px; }
 .swatch { width: 32px; height: 32px; border-radius: 50%; background: var(--c); box-shadow: inset 0 0 0 1px var(--line); display: grid; place-items: center; color: var(--text-3); }
 .swatch.auto { background: var(--surface-2); }
+/* свой цвет (B7): круг с системным выбором цвета; пока не выбран — радужная обводка «+» */
+.swatch.custom { position: relative; overflow: hidden; cursor: pointer; background: conic-gradient(#e8553e, #e9b23e, #5cc16a, #3ea9d6, #7a5cf0, #e8553e); }
+.swatch.custom.set { background: var(--c); }
+.swatch.custom input { position: absolute; inset: -6px; width: 44px; height: 44px; opacity: 0; cursor: pointer; border: 0; padding: 0; }
+.swatch.custom .ico { pointer-events: none; color: #fff; filter: drop-shadow(0 0 2px rgba(0, 0, 0, .5)); }
 .swatch.on { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent); }
 
 /* v43: диагностика входа Telegram на экране «Откройте через кнопку бота» */

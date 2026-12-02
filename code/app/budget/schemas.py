@@ -98,6 +98,7 @@ class MeBudgetOut(Out):
     role: BudgetRole
     is_default: bool
     status: Literal["ok", "migration_failed", "archived"] = "ok"
+    owner_name: str | None = None    # имя владельца бюджета — из users.name на каждый запрос (B7), своей копии нигде нет
 
 
 MeOut.model_rebuild()
