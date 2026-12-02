@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import logging
 import re
 from decimal import Decimal, InvalidOperation
@@ -17,11 +18,11 @@ from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import CallbackQuery, ErrorEvent, Message
 
 from budget import money, timeutil
-from budget.bot import drafts, keyboards, views
+from budget.bot import drafts, keyboards, statements, views
 from budget.bot.session import BAD_LINK, PAYLOAD, Context, Gate
 from budget.errors import ApiError
 from budget.scope import BudgetCtx
-from budget.services import debts, rates, settings
+from budget.services import debts, imports, rates, settings
 
 log = logging.getLogger("budget.bot")
 MAX_TEXT = 1000
@@ -346,9 +347,35 @@ def build_router(ctx: Context) -> Router:
         elif not cards:
             await reply(message, "Не понял. Например: «350 кофе» или «дал Саше 3000». /help")
 
+    # -------------------------------------------------------------- выписка файлом
+    @router.message(F.document)
+    async def statement(message: Message):
+        budget = await current(message, write=True)
+        if budget is None:
+            return
+        doc = message.document
+        name = doc.file_name or "statement"
+        if not name.lower().endswith(statements.SUFFIXES):
+            await reply(message, "Из файлов понимаю выписки: PDF Симбанка и XLS Мбанка.")
+            return
+        if doc.file_size and doc.file_size > imports.MAX_FILE_BYTES:
+            await reply(message, f"Файл больше {imports.MAX_FILE_BYTES // 1024 // 1024} МБ — такую выписку не возьму.")
+            return
+        await reply(message, "Разбираю выписку…")
+        buffer = io.BytesIO()
+        await message.bot.download(doc, destination=buffer)
+        try:
+            imp = await ctx.run(budget, imports.create, budget.db, budget.folder, name, buffer.getvalue(), None,
+                                drafts.ACTOR)
+        except ApiError as exc:
+            await reply(message, error_text(exc))
+            return
+        text, markup = await ctx.read(budget, lambda c: statements.view(c, budget.public_id, imp["id"]))
+        await reply(message, text, markup)
+
     @router.message()
     async def other(message: Message):
-        await reply(message, "Понимаю только текст. /help")
+        await reply(message, "Понимаю только текст и выписки файлом. /help")
 
     # -------------------------------------------------------------- выбор бюджета
     @router.callback_query(F.data.regexp(r"^b:b[a-z2-7]{12}$"))
@@ -427,6 +454,39 @@ def build_router(ctx: Context) -> Router:
             return
         await redraw(query, text, markup)
         await query.answer(toast or None)
+
+    # -------------------------------------------------------------- кнопки выписки
+    async def statement_button(query: CallbackQuery, public_id: str, work):
+        """work(conn) → (текст, кнопки, подсказка). Только владелец бюджета, бюджет — из кнопки."""
+        if query.message is None:
+            await query.answer()
+            return
+        try:
+            budget = await ctx.open(query.from_user.id, public_id)
+        except ApiError as exc:
+            await query.answer(error_text(exc), show_alert=True)
+            return
+        if budget.role != "owner":
+            await query.answer(WRITE_BUTTON, show_alert=True)
+            return
+        try:
+            text, markup, toast = await ctx.write(budget, work)
+        except (drafts.DraftError, ApiError) as exc:
+            await query.answer(error_text(exc), show_alert=True)
+            return
+        await redraw(query, text, markup)
+        await query.answer(toast or None)
+
+    @router.callback_query(F.data.regexp(r"^q:b[a-z2-7]{12}:\d+:\d+:\d+$"))
+    async def question_button(query: CallbackQuery):
+        _, public_id, import_id, line_id, index = query.data.split(":")
+        await statement_button(query, public_id, lambda c: (*statements.answer(
+            c, public_id, int(import_id), int(line_id), int(index)), ""))
+
+    @router.callback_query(F.data.regexp(r"^i:b[a-z2-7]{12}:\d+:(ok|no|rb)$"))
+    async def import_button(query: CallbackQuery):
+        _, public_id, import_id, action = query.data.split(":")
+        await statement_button(query, public_id, lambda c: statements.finish(c, public_id, int(import_id), action))
 
     @router.callback_query(F.data.regexp(r"^p:b[a-z2-7]{12}:\d+:(card|rem)$"))
     async def person_button(query: CallbackQuery):

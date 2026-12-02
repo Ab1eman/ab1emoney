@@ -13,7 +13,7 @@ from pathlib import Path
 from aiogram import Bot
 from aiogram.client.session.base import BaseSession
 from aiogram.methods import AnswerCallbackQuery, EditMessageText, SendMessage, TelegramMethod
-from aiogram.types import CallbackQuery, Chat, Message, Update, User
+from aiogram.types import CallbackQuery, Chat, Document, Message, Update, User
 
 from budget.access import users
 from budget.api.app import build_hub
@@ -90,6 +90,13 @@ class Tg:
         chat_id = user if chat_type == "private" else -100500
         message = Message(message_id=n, date=datetime.now(timezone.utc), chat=Chat(id=chat_id, type=chat_type),
                           from_user=User(id=user, is_bot=False, first_name=name), text=text)
+        return self._feed(Update(update_id=n, message=message))
+
+    def send_file(self, file_name: str, size: int = 1000, user: int = OWNER) -> list[TelegramMethod]:
+        n = next(self.ids)
+        document = Document(file_id=f"f{n}", file_unique_id=f"u{n}", file_name=file_name, file_size=size)
+        message = Message(message_id=n, date=datetime.now(timezone.utc), chat=Chat(id=user, type="private"),
+                          from_user=User(id=user, is_bot=False, first_name="T"), document=document)
         return self._feed(Update(update_id=n, message=message))
 
     def press(self, data: str, message_id: int, user: int = OWNER) -> list[TelegramMethod]:

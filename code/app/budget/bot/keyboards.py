@@ -112,6 +112,27 @@ def people(public_id: str, found: list[dict]) -> InlineKeyboardMarkup:
     return _markup(_grid([_b(p["display_name"], f"p:{public_id}:{p['id']}:card") for p in found[:10]]))
 
 
+MAX_OPTIONS = 8
+
+
+def question(public_id: str, import_id: int, asked: dict) -> InlineKeyboardMarkup:
+    """Вопрос по строке выписки: вариант ядра на кнопку, в данных — только номер варианта."""
+    base = f"{public_id}:{import_id}"
+    rows = [[_b(option["label"][:60], f"q:{base}:{asked['line_id']}:{i}")]
+            for i, option in enumerate(asked["options"][:MAX_OPTIONS])]
+    rows.append([_b("✗ Отменить импорт", f"i:{base}:no")])
+    return _markup(rows)
+
+
+def import_confirm(public_id: str, import_id: int) -> InlineKeyboardMarkup:
+    base = f"i:{public_id}:{import_id}"
+    return _markup([[_b("✓ Записать", f"{base}:ok")], [_b("✗ Отменить", f"{base}:no")]])
+
+
+def import_undo(public_id: str, import_id: int) -> InlineKeyboardMarkup:
+    return _markup([[_b("↩ Откатить импорт", f"i:{public_id}:{import_id}:rb")]])
+
+
 def budgets(items: list[dict], active: str | None) -> InlineKeyboardMarkup:
     """/budget: по кнопке на бюджет, активный отмечен."""
     return _markup([[_b(("✓ " if b["id"] == active else "") + b["label"], f"b:{b['id']}")] for b in items[:40]])
