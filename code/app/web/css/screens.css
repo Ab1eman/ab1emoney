@@ -382,6 +382,13 @@ a.row.stats-row { color: inherit; text-decoration: none; }
 .row-spark .spark { display: block; }
 .feed-views { margin-top: 2px; }
 .feed-rest { font-size: 12.5px; text-align: center; padding: 6px 8px 0; }
+/* Q идея 6: на телефоне мини-график уходит под строку — названиям («Угощения и переводы…») хватает места */
+@media (max-width: 520px) {
+  .stats-row { flex-wrap: wrap; }
+  .stats-row .row-spark { order: 5; flex: 1 0 100%; justify-content: flex-start; padding: 0 0 2px 50px; margin-top: -4px; }
+  .stats-row .row-spark .spark.chart { width: 140px; }
+  .stats-row .row-title { white-space: normal; overflow: visible; text-overflow: clip; }
+}
 @media (max-width: 380px) { .row-spark { display: none; } }
 .stats-place-act { margin-top: 2px; }
 .card-head.pad { padding: 14px 16px 4px; margin: 0; }

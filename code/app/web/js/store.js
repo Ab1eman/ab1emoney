@@ -487,3 +487,41 @@ export function newEntities(entity) {
   return OV.filter(e => e.kind === "entity_new" && e.data.entity === entity).map(e => ({ ...e.data.obj, _pending: e.pending }));
 }
 export function clearOverlay() { OV = []; save(); }
+
+// ------------------------------------------------------------------ свежесть данных (пачка 2, B7)
+// Баг «На руках на сайте −28 095, на сервере −64 424»: экран прогноза загружался один раз и дальше жил со старым ответом,
+// а наложение (OV) подтверждённой правки доживало до таймера в 4 с — закрыл вкладку раньше, и оно оставалось в localStorage
+// насовсем, перекрывая данные сервера. Теперь:
+//  • наложение живёт только пока его запись есть в очереди (подтверждённое и «осиротевшее» убираются при старте и после сверки);
+//  • при возврате на вкладку, после опустошения очереди и раз в 5 минут кэш сбрасывается, справочники и экраны перечитываются.
+/** Убрать из наложения записи, которых нет в очереди (сервер их уже подтвердил или они потерялись). */
+export async function reconcileOverlay() {
+  if (api.isMock()) return 0;
+  const keys = new Set((await api.queueItems().catch(() => [])).map(i => i.key));
+  const n = OV.length;
+  OV = OV.filter(e => keys.has(e.key) || Date.now() - (e.at || 0) < 10000); // свежие (ещё ставятся в очередь) не трогаем
+  if (OV.length !== n) save();
+  return n - OV.length;
+}
+const staleSubs = new Set();
+/** Подписка экрана на «данные могли устареть — перечитай». */
+export function onStale(fn) { staleSubs.add(fn); return () => staleSubs.delete(fn); }
+let staleBusy = false;
+export async function staleNow() {
+  if (api.isMock() || staleBusy) return;
+  staleBusy = true;
+  try {
+    api.invalidate();
+    await loadMeta({ fresh: true }).catch(() => {});
+    await reconcileOverlay();
+    changed();
+    staleSubs.forEach(f => { try { f(); } catch {} });
+  } finally { staleBusy = false; }
+}
+let hiddenAt = 0;
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { hiddenAt = Date.now(); return; }
+  if (hiddenAt && Date.now() - hiddenAt > 15000) staleNow();
+});
+window.addEventListener("budget:queue-empty", () => staleNow());
+setInterval(() => { if (!document.hidden && !document.querySelector(".sheet-wrap")) staleNow(); }, 5 * 60000);

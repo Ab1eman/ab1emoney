@@ -6,7 +6,7 @@ import { BUILD } from "./version.js";
 import { html, raw, render, ico, toast, openSheet, closeTopSheet, closeSheetsThen, sheetCount, on, $, $$, row, badge, empty, confirmSheet } from "./ui.js";
 import { tg } from "./tg.js";
 import * as api from "./api.js";
-import { loadMeta, S, onChange, healTempRefs } from "./store.js";
+import { loadMeta, S, onChange, healTempRefs, reconcileOverlay } from "./store.js";
 import { money, fmtTime, toInput, parseAmount } from "./format.js";
 import { installHScroll } from "./hscroll.js";
 import { installChartFx } from "./chartfx.js";
@@ -454,6 +454,7 @@ async function boot() {
   if (S.meta?.setup?.needed && (!location.hash || location.hash === "#/" || location.hash.startsWith("#/quick"))) {
     try { const m = await import("./screens/setup.js"); if (m.setupNeeded()) history.replaceState(history.state, "", location.pathname + location.search + "#/setup"); } catch {}
   }
+  await reconcileOverlay().catch(() => {}); // наложение, пережившее подтверждение сервера, не должно перекрывать свежие данные
   route();
   preloadScreens();
   setTimeout(() => sessionStorage.removeItem("skew_reload"), 15000); // перезагрузка из-за смеси — не чаще одной за открытие

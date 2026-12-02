@@ -3,7 +3,7 @@
 // сравнение с прошлым месяцем.
 import { html, raw, render, ico, amt, bar, badge, on, $, empty, skeletonHero, skeletonRows, sectionTitle } from "../ui.js";
 import { money, fmtMonth, fmtNum, addMonths, thisMonth, defaultMonth, pct, MONTHS_GEN, plural } from "../format.js";
-import { S, hasFeature } from "../store.js";
+import { S, hasFeature, onStale } from "../store.js";
 import { apiGet } from "../api.js";
 import { topbar } from "./common.js";
 import { donut, barsIncomeExpense, lineDaily, kfmt } from "../charts.js";
@@ -163,7 +163,10 @@ export async function mount(el, params, ctx) {
     if (a === "group") { tg.haptic("select"); ctx.go(`#/stats?g=${b.dataset.code}&month=${month}`); }
   });
   on(el, "click", "[data-month]", g => { if (g.dataset.month !== month) { month = g.dataset.month; st.sel = null; ctx.setParams?.({ month }); load({ silent: true }); } });
+  // вернулся на вкладку / очередь опустела / прошло 5 минут — отчёт перечитывается тихо (кэш сброшен store.staleNow)
+  const offStale = onStale(() => load({ silent: true }));
   load();
+  return () => { offStale(); seq++; };
 }
 // На моках «сегодня» = 01.12 — по умолчанию показываем ноябрь (полный месяц).
 

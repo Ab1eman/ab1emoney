@@ -5,7 +5,7 @@
 import { html, raw, render, ico, amt, badge, openSheet, toast, on, $, empty, skeletonHero, skeletonRows, promptSheet, row } from "../ui.js";
 import { fmtRate, money, fmtNum, fmtMonth, fmtWindow, fmtDate, parseAmount, toInput, todayStr, days, thisMonth, MONTHS_GEN } from "../format.js";
 import { savingsAccount } from "../store.js";
-import { S, entityPatch, entityValue, applyEntity, onChange } from "../store.js";
+import { S, entityPatch, entityValue, applyEntity, onChange, onStale } from "../store.js";
 import { obligationSheet, incomeSheet, purchaseSheet, unreceiveIncome } from "./planforms.js";
 import { apiGet, apiSend, invalidate, isMock } from "../api.js";
 import { topbar } from "./common.js";
@@ -296,6 +296,8 @@ export async function mount(el, params, ctx) {
   // изменение в очереди/оверлее (отправлено, ответ сервера, откат) — сразу рисуем оверлей и тихо подтягиваем свежий прогноз,
   // чтобы к моменту, когда оверлей уберут, в fc уже было то же значение (раньше через ~4 с галочка «отскакивала»)
   const offCh = onChange(() => { if (!fc) return; draw(); syncSoon(); });
+  // вернулся на вкладку / очередь опустела / прошло 5 минут — прогноз перечитывается (кэш сброшен store.staleNow)
+  const offStale = onStale(() => load({ silent: true }));
   load();
-  return () => { offCh(); clearTimeout(syncT); seq++; };
+  return () => { offCh(); offStale(); clearTimeout(syncT); seq++; };
 }

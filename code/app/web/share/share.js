@@ -118,7 +118,7 @@ function render(d) {
         <tbody>${events.slice().reverse().map(e => `<tr class="${esc(e.kind)}">
           <td class="nw">${dateShort(e.date).replace(/\.(\d{2})(\d{2})$/, ".$2")}</td><td>${KIND[e.kind] || esc(e.kind)}</td>
           <td class="r ${e.kind === "lent" ? "" : "pos"}">${e.kind === "lent" ? "+" : "−"}${num(e.amount)}</td>
-          <td class="r">${num(e.balance_after ?? 0)}</td></tr>`).join("")}</tbody></table>` : `<p class="sh-muted">Записей нет.</p>`}
+          <td class="r">${num(e.balance_after ?? 0)}</td></tr>`).join("")}</tbody></table>${events.some(e => (e.balance_after ?? 0) < 0) ? `<p class="sh-muted" style="margin-top:10px">Минус в столбце «Остаток» значит, что на эту дату возвращено или списано больше, чем было выдано до неё. Итоговая сумма — вверху страницы.</p>` : ""}` : `<p class="sh-muted">Записей нет.</p>`}
     </section>
     ${promisesList(d.promises)}
     <footer class="sh-foot">

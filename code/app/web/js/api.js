@@ -444,6 +444,7 @@ export async function flushQueue({ force = false } = {}) {
   if (force) forceNext = true;
   if (flushing) { again = true; return; }
   flushing = true;
+  let sentAny = false;
   try {
     do {
       again = false;
@@ -488,6 +489,7 @@ export async function flushQueue({ force = false } = {}) {
           await qDel(it.key);
           if (!isMock()) { setOnline(true); if (it.temp != null && Number.isInteger(resp?.data?.id)) rememberId(it.temp, resp.data.id, it.budget); }
           waiters.get(it.key)?.res(resp); waiters.delete(it.key);
+          sentAny = true;
           sentHandlers.forEach(f => f(it, resp));
         } catch (e) {
           // нет сети — ждём и не идём дальше (по порядку); 5xx — повторяем до 3 раз, но НЕ держим остальных;
@@ -516,7 +518,11 @@ export async function flushQueue({ force = false } = {}) {
         emit();
       }
     } while (again);
-  } finally { flushing = false; emit(); }
+  } finally {
+    flushing = false; emit();
+    // очередь опустела после отправки — экраны перечитывают данные сервера (store.staleNow)
+    if (sentAny && !isMock()) qAll().then(left => { if (!left.some(i => i.state === "pending")) window.dispatchEvent(new CustomEvent("budget:queue-empty")); }).catch(() => {});
+  }
 }
 function schedule(at) {
   clearTimeout(retryTimer);
