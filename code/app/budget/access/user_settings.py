@@ -54,10 +54,12 @@ def kinds(settings: dict) -> tuple[str, ...]:
 
 
 
-# ------------------------------------------------------------------ смена входа (T3-8, T3-R1)
-LOGIN_NOTICE = "login_notice"          # для /me: плашки о входах (список), пока их не закроет ПРЕЖНИЙ вход
-TG_OUTBOX = "login_notify_tg"          # для бота: сообщения на Telegram id (в т. ч. на уже отвязанный прежний)
-LOGIN_SINCE = "login_since"            # {вид входа: когда привязан ссылкой}; нет записи — вход «старый» (с создания)
+# ------------------------------------------------------------------ входы: плашки и сообщения ботом (T3-8, FA2)
+# FA2 (решение владельца 2026-12-06): вход сам пользователь не заменяет — только добавляет недостающий; отвязать
+# вход может только админ («Доступ»). Ключ login_since (прод v62) и прочие ключи правок T3-R4…R10 (login_linked,
+# link_issuers, former_tg), если где-то остались в user_settings, никто не читает — миграция не нужна.
+LOGIN_NOTICE = "login_notice"          # для /me: плашки о входах (список), пока их не закроет ДРУГОЙ вход
+TG_OUTBOX = "login_notify_tg"          # для бота: сообщения на Telegram id (в т. ч. на только что отвязанный)
 ADMIN_HINT = "Если это сделал не ты — сразу напиши администратору."
 MAX_NOTICES = 10
 
@@ -76,17 +78,6 @@ def _put(conn: sqlite3.Connection, user_id: int, key: str, value) -> None:
                  (user_id, key, json.dumps(value, ensure_ascii=False), timeutil.now_ts()))
 
 
-# ---- возраст входов
-def login_since(conn: sqlite3.Connection, user_id: int) -> dict:
-    return _get(conn, user_id, LOGIN_SINCE, {})
-
-
-def mark_login(conn: sqlite3.Connection, user_id: int, kind: str) -> None:
-    since = login_since(conn, user_id)
-    since[kind] = timeutil.now_ts()
-    _put(conn, user_id, LOGIN_SINCE, since)
-
-
 # ---- плашки
 def _notices(conn: sqlite3.Connection, user_id: int) -> list[dict]:
     value = _get(conn, user_id, LOGIN_NOTICE, [])
@@ -95,7 +86,7 @@ def _notices(conn: sqlite3.Connection, user_id: int) -> list[dict]:
 
 def add_notice(conn: sqlite3.Connection, user_id: int, *, login: str, action: str, value: str | None,
                by: str | None) -> None:
-    """by — вид входа, который эту плашку закрыть НЕ может (тот, о ком она, или тот, кто пытался заменить)."""
+    """by — вид входа, который эту плашку закрыть НЕ может (тот, о ком она)."""
     items = _notices(conn, user_id)
     items.append({"at": timeutil.now_ts(), "login": login, "action": action, "value": value, "by": by})
     _put(conn, user_id, LOGIN_NOTICE, items[-MAX_NOTICES:])
@@ -110,52 +101,60 @@ def _queue_tg(conn: sqlite3.Connection, user_id: int, tg_user_id: int, text: str
     _put(conn, user_id, TG_OUTBOX, outbox[-20:])
 
 
-def note_login_change(conn: sqlite3.Connection, user, kind: str, new_value, old_value) -> None:
-    """После привязки входа (invites.accept): плашка в /me (закрывает только другой, прежний вход) и сообщения
-    ботом прежнему Telegram. user — пользователь ДО изменения. Значения входов в тексты — только маской."""
+def _tell_tgs(conn: sqlite3.Connection, user_id: int, ids, text: str) -> None:
+    """Одно сообщение на каждый Telegram из ids (без повторов и пустых)."""
+    for tg in dict.fromkeys(i for i in ids if i):
+        _queue_tg(conn, user_id, tg, text)
+
+
+def note_login_added(conn: sqlite3.Connection, user, kind: str, new_value) -> None:
+    """После привязки недостающего входа (invites.accept): плашка в /me (закрывает только другой вход) и сообщение
+    ботом всем Telegram аккаунта, бывшим ДО привязки (при добавлении почты — текущему Telegram; при добавлении
+    Telegram прежнего Telegram у аккаунта не было — только плашка). user — пользователь ДО изменения.
+    Значения входов в тексты — только маской."""
     from budget.access.users import mask
 
     when = f"{timeutil.now():%d.%m.%Y %H:%M}"
-    action = "replaced" if old_value else "added"
-    add_notice(conn, user.id, login=kind, action=action, value=mask(kind, new_value), by=kind)
-    if kind == "tg" and old_value:
-        _queue_tg(conn, user.id, old_value,
-                  f"Этот Telegram больше не входит в аккаунт «{user.name}»: {when} вход заменён на другой "
-                  f"Telegram ({mask('tg', new_value)}). {ADMIN_HINT}")
-    elif kind == "email" and user.tg_user_id:
-        verb = "заменена на" if old_value else "привязана"
-        _queue_tg(conn, user.id, user.tg_user_id,
-                  f"Вход в твой аккаунт по почте: {when} {verb} {mask('email', new_value)} — с неё теперь "
-                  f"открываются твои бюджеты. {ADMIN_HINT}")
+    add_notice(conn, user.id, login=kind, action="added", value=mask(kind, new_value), by=kind)
+    if kind == "email":
+        _tell_tgs(conn, user.id, [user.tg_user_id],
+                  f"Вход в аккаунт «{user.name}» по почте: {when} привязана {mask('email', new_value)} — с неё "
+                  f"теперь открываются бюджеты аккаунта. {ADMIN_HINT}")
 
 
-def note_replace_attempt(conn: sqlite3.Connection, user, target: str, session: str | None, allowed: bool) -> None:
-    """Попытка «Заменить вход» (выпуск ссылки на замену) — разрешённая или отклонённая: плашка всем прочим входам и
-    сообщение ботом на Telegram аккаунта, если просит не он сам (T3-R1)."""
-    what = "почту" if target == "email" else "Telegram"
+def note_login_removed(conn: sqlite3.Connection, user, kind: str, old_value) -> None:
+    """Админ отвязал вход (users.unlink): плашка оставшемуся входу и сообщение ботом каждому Telegram аккаунта,
+    бывшему до отвязки (отвязанному Telegram — что он больше не входит; при отвязке почты — текущему Telegram).
+    user — пользователь ДО изменения."""
+    from budget.access.users import mask
+
     when = f"{timeutil.now():%d.%m.%Y %H:%M}"
-    add_notice(conn, user.id, login=target, action="replace_requested" if allowed else "replace_refused",
-               value=None, by=session)
-    if user.tg_user_id and session != "tg":
-        verdict = "выдана ссылка на замену (действует час)" if allowed else "попытка отклонена"
-        _queue_tg(conn, user.id, user.tg_user_id,
-                  f"Запрос заменить {what} в аккаунте «{user.name}» ({when}): {verdict}. {ADMIN_HINT}")
+    add_notice(conn, user.id, login=kind, action="unlinked", value=mask(kind, old_value), by=kind)
+    if kind == "tg":
+        text = (f"Этот Telegram больше не входит в аккаунт «{user.name}»: {when} администратор отвязал его. "
+                f"Если это ошибка — напиши администратору.")
+    else:
+        text = (f"Вход в аккаунт «{user.name}» по почте: {when} администратор отвязал {mask('email', old_value)} — "
+                f"с неё бюджеты аккаунта больше не открываются. {ADMIN_HINT}")
+    _tell_tgs(conn, user.id, [user.tg_user_id], text)
 
 
 def login_notice(conn: sqlite3.Connection, user_id: int) -> dict | None:
-    """Последняя незакрытая плашка (для /me) + сколько их всего."""
+    """Для /me: последняя незакрытая плашка (added — привязан вход, unlinked — админ отвязал) + сколько их всего.
+    Плашки о попытках замены (replace_*) новым кодом не пишутся, но могли остаться на проде с v62 — они не
+    заслоняют привязку (T3-R5)."""
     items = _notices(conn, user_id)
     if not items:
         return None
-    last = items[-1]
+    linked = [i for i in items if not i["action"].startswith("replace_")]
+    last = (linked or items)[-1]
     return {"at": last["at"], "login": last["login"], "action": last["action"], "value": last.get("value"),
             "count": len(items)}
 
 
 def can_dismiss(item: dict, session: str | None, logins: list[str]) -> bool:
-    """Плашку закрывает прежний вход: любой вход аккаунта, кроме того, о ком она / кто пытался заменить.
-    Если другого входа у аккаунта нет (заменили единственный — это делал сам владелец со старого входа),
-    закрыть может и новый."""
+    """Плашку закрывает другой вход: любой вход аккаунта, кроме того, о ком она (новый вход не снимет плашку о себе,
+    notice_needs_old_login). Если другого входа у аккаунта нет — закрыть может и он сам."""
     by = item.get("by")
     return by is None or session != by or not [k for k in logins if k != by]
 

@@ -121,8 +121,9 @@ def touch_seen(core_db, user: User) -> None:
 
 
 ZWJ = "‍"                       # нужен только внутри эмодзи-семей (👨‍👩‍👧); остальные Cc/Cf — вон (T3-6)
-# пустые на вид «буквы» (T3-R2): Hangul filler, choseong/jungseong filler, halfwidth filler, Braille blank
-BLANK = {"ㅤ", "ᅟ", "ᅠ", "ﾠ", "⠀"}
+# пустые на вид «буквы» и «символы» (T3-R2, T3-R6): Hangul filler, choseong/jungseong filler, halfwidth filler,
+# Braille blank, нотная «пустая головка» U+1D159. Нотные форматирующие U+1D173–U+1D17A — категория Cf, их и так нет.
+BLANK = {"ㅤ", "ᅟ", "ᅠ", "ﾠ", "⠀", "\U0001d159"}
 MAX_MARKS = 2                         # комбинирующих знаков подряд («залго»)
 
 
@@ -224,13 +225,12 @@ def mask(kind: str, value) -> str | None:
     return mask_email(value) if kind == "email" else mask_tg(value)
 
 
-def link(conn: sqlite3.Connection, user_id: int, *, email: str | None = None, tg_user_id: int | None = None,
-         replace: bool = False) -> dict:
-    """Привязать второй способ входа. → {вид: прежнее значение} для изменённых видов (None — входа не было).
+def link(conn: sqlite3.Connection, user_id: int, *, email: str | None = None, tg_user_id: int | None = None) -> dict:
+    """Привязать НЕДОСТАЮЩИЙ способ входа. → {вид: прежнее значение (None)} для изменённых видов.
 
-    Занятый другим пользователем — отказ. Уже есть другой вход того же вида — отказ (T3-8: ссылка «вход с другого
-    устройства» добавляет недостающий вход, а не подменяет имеющийся); заменить можно только с replace=True —
-    его ставит лишь ссылка, выпущенная самим владельцем аккаунта как «Заменить вход» (invites.create_link).
+    Занятый другим пользователем — отказ. Уже есть другой вход того же вида — отказ 409 login_taken_self: ссылка
+    «вход с другого устройства» только добавляет (T3-8); заменить вход нельзя никому — прежний отвязывает админ
+    (unlink), потом недостающий добавляется ссылкой (FA2, решение владельца 2026-12-06).
     """
     target = by_id(conn, user_id)
     if target is None:
@@ -241,7 +241,7 @@ def link(conn: sqlite3.Connection, user_id: int, *, email: str | None = None, tg
         other = by_email(conn, email)
         if other and other.id != user_id:
             raise ApiError(ErrorCode.IN_USE, "Эта почта уже привязана к другому человеку.", {"reason": "email_taken"})
-        if target.email and target.email != email and not replace:
+        if target.email and target.email != email:
             raise login_taken_self("email")
         if target.email != email:
             changed["email"] = target.email
@@ -250,7 +250,7 @@ def link(conn: sqlite3.Connection, user_id: int, *, email: str | None = None, tg
         other = by_tg(conn, tg_user_id)
         if other and other.id != user_id:
             raise ApiError(ErrorCode.IN_USE, "Этот Telegram уже привязан к другому человеку.", {"reason": "tg_taken"})
-        if target.tg_user_id and target.tg_user_id != tg_user_id and not replace:
+        if target.tg_user_id and target.tg_user_id != tg_user_id:
             raise login_taken_self("tg")
         if target.tg_user_id != tg_user_id:
             changed["tg"] = target.tg_user_id
@@ -261,5 +261,62 @@ def link(conn: sqlite3.Connection, user_id: int, *, email: str | None = None, tg
 def login_taken_self(kind: str) -> ApiError:
     what = "привязана другая почта" if kind == "email" else "привязан другой Telegram"
     return ApiError(ErrorCode.IN_USE, f"К этому аккаунту уже {what}. Ссылка не заменяет вход: "
-                    "заменить его может только сам владелец аккаунта («Заменить вход» в Настройках).",
+                    "заменить его может только администратор — напиши ему.",
                     {"reason": "login_taken_self", "login": kind})
+
+
+def unlink(conn: sqlite3.Connection, admin: User, user_id: int, kind: str, channel: str) -> User:
+    """Админ отвязывает вход (почту или Telegram) ДРУГОГО пользователя (FA2): так меняют потерянный или чужой вход —
+    дальше человек привязывает недостающий обычной ссылкой «Вход с другого устройства». Нельзя: себе (свой вход
+    админ меняет на сервере, 403 self), последний вход (409 last_login — для этого есть «Отключить вход»), вход,
+    которого нет (409 not_linked). Живые ссылки человека гасятся. Журнал — user.link с action="unlinked" (действие
+    user.unlink в CHECK-списке core_audit нет, а пересборка таблицы ядра ради него не стоит миграции), значение
+    маской; плашка оставшемуся входу и сообщение ботом Telegram аккаунта (user_settings.note_login_removed). → пользователь до
+    изменения."""
+    from budget.access import invites, user_settings
+
+    if not admin.is_admin:
+        raise ApiError(ErrorCode.FORBIDDEN, "Это может только админ.", {"reason": "admin_only"})
+    if kind not in ("email", "tg"):
+        raise ApiError(ErrorCode.VALIDATION_ERROR, "Проверь поля.", {"fields": {"login": "email или tg"}})
+    target = by_id(conn, user_id)
+    if target is None:
+        raise ApiError(ErrorCode.NOT_FOUND, "Нет такого пользователя.", {"entity": "user", "id": user_id})
+    if target.id == admin.id:
+        raise ApiError(ErrorCode.FORBIDDEN, "Свой вход администратор меняет на сервере, не здесь.", {"reason": "self"})
+    old = target.email if kind == "email" else target.tg_user_id
+    what = "почты" if kind == "email" else "Telegram"
+    if not old:
+        raise ApiError(ErrorCode.IN_USE, f"У человека и так нет {what}.", {"reason": "not_linked", "login": kind})
+    if len(target.login) < 2:
+        raise ApiError(ErrorCode.IN_USE, "Это последний вход человека — без него он не войдёт. Чтобы закрыть доступ, "
+                       "отключи вход целиком.", {"reason": "last_login", "login": kind})
+    column = "email" if kind == "email" else "tg_user_id"
+    conn.execute(f"UPDATE users SET {column}=NULL WHERE id=?", (user_id,))
+    gone = invites.revoke_links(conn, user_id)
+    core.audit(conn, admin.id, channel, "user.link", f"user:{user_id}",
+               {"login": kind, "action": "unlinked", "old": mask(kind, old), "revoked_links": gone})
+    user_settings.note_login_removed(conn, target, kind, old)
+    return target
+
+
+def linked_at(conn: sqlite3.Connection) -> dict[int, dict[str, str | None]]:
+    """T3-R12: когда привязан каждый ТЕКУЩИЙ вход людей — для админа в «Доступе» (только показ, прав не даёт).
+    По журналу ядра user.link: последняя привязка вида (added / replaced; у записей до v62 действия нет — тоже
+    привязка), отвязка (unlinked) её сбрасывает. Вход без записи — None («давно»: с создания или до журнала).
+    → {user_id: {"email": TS|None, "tg": TS|None}} — только для входов, которые у человека есть сейчас."""
+    import json
+
+    seen: dict[tuple[int, str], str | None] = {}
+    for r in conn.execute("SELECT ts, target, details FROM core_audit WHERE action='user.link' "
+                          "AND target LIKE 'user:%' ORDER BY id"):
+        try:
+            details = json.loads(r["details"]) if r["details"] else {}
+            uid = int(r["target"].split(":", 1)[1])
+        except (ValueError, TypeError):
+            continue
+        kind, action = details.get("login"), details.get("action")
+        if kind not in ("email", "tg") or action in ("replace_request",):
+            continue
+        seen[(uid, kind)] = None if action == "unlinked" else r["ts"]
+    return {u.id: {k: seen.get((u.id, k)) for k in u.login} for u in all_users(conn)}

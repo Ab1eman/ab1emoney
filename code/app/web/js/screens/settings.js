@@ -253,19 +253,19 @@ export async function mount(el, params, ctx) {
       catch (e) { toast(e?.details?.fields ? Object.values(e.details.fields)[0] : e.message || "Не получилось", { kind: "err" }); }
     };
   }
-  // «Вход с другого устройства» (FA, T3-8): ссылка добавляет только недостающий вход; заменить вход — отдельно,
-  // с подтверждением. Что можно — user.link_options из GET /me; на старом ядре его нет — как раньше
+  // «Вход с другого устройства» (FA, T3-8): ссылка добавляет только недостающий вход. Заменить вход может только
+  // администратор (FA2): ядро всегда отдаёт link_options.replace = [], ветка «Заменить…» ниже не показывается
   const LOGIN = { tg: "Телеграм", email: "почту", any: "вход" };
   function linkSub() {
     const o = S.me?.user?.link_options;
     if (!o) return "одноразовая ссылка: Телеграм или браузер на компьютере";
     if (o.add) return `одноразовая ссылка — добавить ${LOGIN[o.add] || "вход"}`;
-    return o.replace?.length ? "почта и Телеграм привязаны · заменить вход" : "почта и Телеграм уже привязаны";  // replace=[] — вход моложе 72 ч (FA T3-R1) или админ
+    return o.replace?.length ? "почта и Телеграм привязаны · заменить вход" : "почта и Телеграм уже привязаны";  // replace=[] всегда (FA2)
   }
   async function linkSheet() {
     if (isMock()) { toast("На моках ссылки нет — нужно ядро", { kind: "err" }); return; }
     const o = S.me?.user?.link_options;
-    if (o && !o.add && !o.replace?.length) { toast(isAdmin() ? "Почта и Телеграм уже привязаны — добавлять нечего" : "Почта и Телеграм уже привязаны. Заменить вход можно со входа, которым пользуешься дольше 3 дней", { timeout: 4500 }); return; }
+    if (o && !o.add && !o.replace?.length) { toast(isAdmin() ? "Почта и Телеграм уже привязаны — добавлять нечего" : "Почта и Телеграм уже привязаны. Заменить вход может только администратор — напиши ему", { timeout: 4500 }); return; }
     if (o && (!o.add || o.replace?.length)) {
       // есть замена — сначала спросить, что сделать
       const how = await new Promise(res => {
@@ -290,7 +290,7 @@ export async function mount(el, params, ctx) {
   async function showLinks(body) {
     let r;
     try { r = await apiDirect("POST", "me/link", body || undefined); }
-    catch (e) { toast(loginErrText(e), { kind: "err", timeout: 4500 }); if (e.status === 403) refreshMe(); return; } // FA T3-R1: login_too_new — замена со слишком нового входа
+    catch (e) { toast(loginErrText(e), { kind: "err", timeout: 4500 }); if (e.status === 403) refreshMe(); return; } // FA2: replace_via_admin — заменить вход может только админ
     const web = r?.links?.web || "", tgl = r?.links?.telegram || "";
     const box = (label, url, k) => html`<div class="field"><span class="field-label">${label}</span><div class="tg-url"><code>${url}</code><button class="icon-btn" data-copy="${k}" aria-label="Копировать">${ico("copy", { size: 18 })}</button></div></div>`;
     const s = openSheet({ roOk: true,

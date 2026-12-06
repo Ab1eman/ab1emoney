@@ -1,4 +1,5 @@
-"""Поток T, волна 2, часть FA «Доступ и безопасность»: T3-8 (= T5-6), T3-2…T3-7, T5-12, T5-21, T5-24, В-2, В-3.
+"""Поток T, волна 2, часть FA «Доступ и безопасность»: T3-8 (= T5-6), T3-2…T3-7, T5-12, T5-21, T5-24, В-2, В-3;
+FA2 (2026-12-06): вход заменяет только админ — отвязкой, самозамены нет.
 
 Стенд — accounts_support (выдуманные люди и метки, вход подписью Mini App).
 """
@@ -94,25 +95,48 @@ def test_new_link_revokes_the_previous_ones(stand):
     assert audit(stand, "invite.create")[-1]["details"]["revoked_old"] == 1
 
 
-def test_both_logins_present_needs_explicit_replace_and_old_login_is_told(stand):
+def test_self_replace_is_refused_replace_via_admin(stand):
+    """FA2: заменить вход сам человек не может — ни при обоих входах, ни при одном; ссылка не выпускается."""
     bob = user(stand, BOB)
+    refused = link(stand, BOB, {"replace": "tg"}, status=403)                       # только Telegram
+    assert refused["error"]["details"]["reason"] == "replace_via_admin"
+    assert "администратор" in refused["error"]["message"]
     with stand.hub.core.write() as conn:
         conn.execute("UPDATE users SET email='bob@example.org' WHERE id=?", (bob.id,))
     assert link(stand, BOB, status=409)["error"]["details"]["reason"] == "both_linked"
-    options = stand.ok("GET", "/me", BOB)["user"]["link_options"]
-    assert options == {"add": None, "replace": ["email", "tg"]}
-    made = link(stand, BOB, {"replace": "tg"})
-    assert made["links"]["telegram"] is None or made["links"]["telegram"].endswith(made["token"])
-    with pytest.raises(ApiError):                                       # почтой ссылку на замену Telegram не взять
-        invites.accept(stand.hub, made["token"], email="other@example.org")
-    replaced = stand.call("POST", "/join", OUTSIDER, prefix=TG_API, json={"token": made["token"]})
-    assert replaced.status_code == 200, replaced.text
-    assert stand.call("GET", "/me", BOB).status_code == 403                    # прежний Telegram больше не входит
-    assert user(stand, OUTSIDER).id == bob.id
-    record = audit(stand, "user.link")[-1]["details"]
-    assert record["action"] == "replaced" and record["old"] == BOB and record["login"] == "tg"
-    told = [n for n in outbox(stand) if n["tg_user_id"] == BOB]
-    assert len(told) == 1 and "больше не входит" in told[0]["text"]
+    assert stand.ok("GET", "/me", BOB)["user"]["link_options"] == {"add": None, "replace": []}
+    for kind in ("tg", "email"):
+        refused = link(stand, BOB, {"replace": kind}, status=403)
+        assert refused["error"]["details"]["reason"] == "replace_via_admin"
+    with stand.hub.core.read() as conn:
+        assert conn.execute("SELECT count(*) FROM invites WHERE for_user_id=?", (bob.id,)).fetchone()[0] == 0
+    assert stand.ok("GET", "/me", BOB)["user"]["login_notice"] is None               # попытки плашек не дают
+    assert not outbox(stand)
+    assert link(stand, BOB, {"replace": "phone"}, status=422)
+
+
+@pytest.mark.parametrize("bind, accept", [("tg", {"tg": OUTSIDER}), ("tg", {"tg": BOB}),
+                                          ("email", {"email": "bob@example.org"})])
+def test_replace_link_issued_before_fa2_replaces_nothing(stand, bind, accept):
+    """Ссылка «Заменить вход», выпущенная v62 (метка LINK_REPLACE): 409 replace_link_retired, вход цел, ничего не
+    добавлено; ссылка не сгорает (транзакция откатывается), но и потом ничего не даст."""
+    made = link(stand, BOB)
+    with stand.hub.core.write() as conn:
+        conn.execute("UPDATE invites SET label=?, bind=? WHERE for_user_id=(SELECT id FROM users WHERE tg_user_id=?)",
+                     (invites.LINK_REPLACE, bind, BOB))
+    for _ in range(2):
+        if "tg" in accept:
+            joined = stand.call("POST", "/join", accept["tg"], prefix=TG_API, json={"token": made["token"]})
+            assert joined.status_code == 409, joined.text
+            assert joined.json()["error"]["details"]["reason"] == "replace_link_retired"
+        else:
+            with pytest.raises(ApiError) as refused:
+                invites.accept(stand.hub, made["token"], email=accept["email"])
+            assert refused.value.details["reason"] == "replace_link_retired"
+    bob = user(stand, BOB)
+    assert bob is not None and bob.email is None and user(stand, OUTSIDER) is None
+    assert stand.call("GET", "/me", BOB).status_code == 200
+    assert not audit(stand, "user.link") and stand.ok("GET", "/me", BOB)["user"]["login_notice"] is None
 
 
 def test_admin_link_is_short_and_never_replaces(stand):
@@ -317,10 +341,11 @@ def test_no_debtor_link_for_someone_i_owe(stand):
     assert stand.call("POST", f"/people/{both}/shares", ALICE, stand.a, json={"days": 30}).status_code == 201
 
 
-# ------------------------------------------------------------------ T3-R1: добавленный вход не выбивает прежний
+# ------------------------------------------------------------------ FA2: вход заменяет только админ — отвязкой
 @pytest.fixture
 def dual(tmp_path):
-    """Вход и по почте (подставной Access, настоящий проверяльщик JWT), и из Mini App (подпись тестовым токеном)."""
+    """Вход и по почте (подставной Access, настоящий проверяльщик JWT), и из Mini App (подпись тестовым токеном).
+    Админ — с почтой admin@example.test; пользователи «только почта» и «только Telegram», у каждого свой бюджет."""
     jwt = pytest.importorskip("jwt")
     from datetime import datetime as dt
 
@@ -361,96 +386,189 @@ def dual(tmp_path):
         made = Dual()
         made.client, made.hub = client, app.state.access
         with made.hub.core.write() as conn:
+            made.admin_id = users.by_email(conn, "admin@example.test")
+            if made.admin_id is None:
+                made.admin_id = users.create(conn, name="Админ", email="admin@example.test", is_admin=True)
+            else:
+                made.admin_id = made.admin_id.id
             made.mail_id = users.create(conn, name="Почтовый", email="mail@example.test")
             made.tg_id = users.create(conn, name="Телеграмный", tg_user_id=5550001)
             for uid in (made.mail_id, made.tg_id):
                 budget = made.hub.create_budget(conn, "Свой", uid, uid, "web")
                 made.hub.init_budget(budget)
+        made.admin = made.mail("admin@example.test")
         yield made
 
 
-def _age(hub, user_id: int, kind: str, hours: int) -> None:
-    """Сдвинуть «когда привязан» входа в прошлое (вместо ожидания 72 ч)."""
-    from datetime import timedelta
-
-    from budget import timeutil
-    with hub.core.write() as conn:
-        since = user_settings.login_since(conn, user_id)
-        since[kind] = timeutil.to_ts(timeutil.now() - timedelta(hours=hours))
-        user_settings._put(conn, user_id, user_settings.LOGIN_SINCE, since)
+def _token(resp) -> str:
+    return resp.json()["links"]["web"].rsplit("/", 1)[1]
 
 
-def test_t3r1_chain_on_email_only_account_is_closed(dual):
-    owner, thief_tg = dual.mail("mail@example.test"), dual.tg(7770001)
+def _told(dual, tg: int) -> list[str]:
+    with dual.hub.core.read() as conn:
+        return [n["text"] for n in user_settings.pending_tg_notices(conn) if n["tg_user_id"] == tg]
+
+
+def _unlink(dual, who: dict, user_id: int, kind: str):
+    return dual.call("DELETE", f"/access/users/{user_id}/login/{kind}", who)
+
+
+def _reason(resp) -> str:
+    return resp.json()["error"]["details"]["reason"]
+
+
+def test_fa2_leaked_add_link_on_email_account_ends_with_admin_unlink(dual):
+    """T3-R1/R4/R7/R9 в новой модели: посторонний tg по утёкшей ссылке добавления привязан, но ничего не заменит,
+    плашку о себе не закроет; владелец просит админа — тот отвязывает tg; владелец привязывает свой."""
+    owner, thief = dual.mail("mail@example.test"), dual.tg(7770001)
     made = dual.call("POST", "/me/link", owner)
     assert made.status_code == 201
-    token = made.json()["links"]["web"].rsplit("/", 1)[1]
-    assert dual.call("POST", "/join", thief_tg, json={"token": token}).status_code == 200      # ссылка утекла
-    # 1. новый вход не закрывает плашку о себе
-    refused = dual.call("DELETE", "/me/login-notice", thief_tg)
-    assert refused.status_code == 403 and refused.json()["error"]["details"]["reason"] == "notice_needs_old_login"
-    thief_me = dual.call("GET", "/me", thief_tg).json()["user"]
-    assert thief_me["login_notice"]["can_dismiss"] is False and thief_me["link_options"]["replace"] == []
-    # 2. новый вход не заменяет прежний — ни сразу, ни через 73 ч (он всё равно моложе почты)
-    for hours in (0, 73):
-        _age(dual.hub, dual.mail_id, "tg", hours)
-        tried = dual.call("POST", "/me/link", thief_tg, json={"replace": "email"})
-        assert tried.status_code == 403 and tried.json()["error"]["details"]["reason"] == "login_too_new"
+    assert dual.call("POST", "/join", thief, json={"token": _token(made)}).status_code == 200      # ссылка утекла
+    refused = dual.call("DELETE", "/me/login-notice", thief)
+    assert refused.status_code == 403 and _reason(refused) == "notice_needs_old_login"
+    me = dual.call("GET", "/me", thief).json()["user"]
+    assert me["login_notice"]["can_dismiss"] is False and me["link_options"] == {"add": None, "replace": []}
+    for kind in ("email", "tg"):                                   # ни чужой, ни свой вход посторонний не заменит
+        tried = dual.call("POST", "/me/link", thief, json={"replace": kind})
+        assert tried.status_code == 403 and _reason(tried) == "replace_via_admin"
+    tried = dual.call("POST", "/me/link", owner, json={"replace": "tg"})          # и владелец сам — тоже нет
+    assert tried.status_code == 403 and _reason(tried) == "replace_via_admin"
     assert dual.user(dual.mail_id).email == "mail@example.test"
-    assert dual.call("GET", "/me", owner).status_code == 200                              # владелец не выбит
-    # 3. прежний вход видит плашки (добавление и попытки замены) и может их закрыть
     notice = dual.call("GET", "/me", owner).json()["user"]["login_notice"]
-    assert notice["action"] == "replace_refused" and notice["count"] == 3 and notice["can_dismiss"] is True
+    assert notice["action"] == "added" and notice["can_dismiss"] is True
+    # админ отвязывает чужой tg
+    done = _unlink(dual, dual.admin, dual.mail_id, "tg")
+    assert done.status_code == 200, done.text
+    row = next(u for u in done.json()["users"] if u["id"] == dual.mail_id)
+    assert row["login"] == ["email"] and row["tg_user_id"] is None
+    assert dual.call("GET", "/me", thief).status_code == 403
+    assert any("больше не входит" in t and "администратор" in t for t in _told(dual, 7770001))
     with dual.hub.core.read() as conn:
-        actions = [r[0] for r in conn.execute("SELECT details FROM core_audit WHERE action='user.link' "
-                                              "AND details LIKE '%replace_request%'")]
-    assert len(actions) == 2 and all('"login_too_new"' in a for a in actions)
-    # 4. настоящий владелец со старого входа может выкинуть чужой Telegram заменой… на свой
-    fix = dual.call("POST", "/me/link", owner, json={"replace": "tg"})
-    assert fix.status_code == 201
-    fix_token = fix.json()["links"]["web"].rsplit("/", 1)[1]
-    assert dual.call("POST", "/join", dual.tg(7770002), json={"token": fix_token}).status_code == 200
-    assert dual.call("GET", "/me", thief_tg).status_code == 403
+        rec = json.loads(conn.execute("SELECT details FROM core_audit WHERE action='user.link' ORDER BY id DESC "
+                                      "LIMIT 1").fetchone()[0])
+        actor = conn.execute("SELECT user_id FROM core_audit ORDER BY id DESC LIMIT 1").fetchone()[0]
+    assert rec["action"] == "unlinked" and rec["login"] == "tg" and rec["old"] == "id …0001" and actor == dual.admin_id
+    notice = dual.call("GET", "/me", owner).json()["user"]["login_notice"]
+    assert notice["action"] == "unlinked" and notice["value"] == "id …0001" and notice["can_dismiss"] is True
     assert dual.call("DELETE", "/me/login-notice", owner).status_code == 204
-    left = dual.call("GET", "/me", owner).json()["user"]["login_notice"]
-    assert left is None or left["can_dismiss"] is False                        # закрыто всё, что можно почте
+    assert dual.call("GET", "/me", owner).json()["user"]["login_notice"] is None
+    # владелец привязывает свой Telegram обычной ссылкой
+    mine = dual.call("POST", "/me/link", owner)
+    assert mine.status_code == 201
+    assert dual.call("POST", "/join", dual.tg(5550099), json={"token": _token(mine)}).status_code == 200
+    assert dual.user(dual.mail_id).tg_user_id == 5550099
 
 
-def test_t3r1_same_chain_on_telegram_account(dual):
-    owner, thief_mail = dual.tg(5550001), dual.mail("thief@example.test")
-    made = dual.call("POST", "/me/link", owner).json()
-    token = made["links"]["web"].rsplit("/", 1)[1]
-    assert dual.call("POST", "/join", thief_mail, json={"token": token}).status_code == 200
-    assert dual.call("DELETE", "/me/login-notice", thief_mail).status_code == 403
-    tried = dual.call("POST", "/me/link", thief_mail, json={"replace": "tg"})
-    assert tried.status_code == 403 and tried.json()["error"]["details"]["reason"] == "login_too_new"
+def test_fa2_admin_unlinks_email_and_every_telegram_of_the_account_hears(dual):
+    """Аккаунт «только Telegram», посторонняя почта по утёкшей ссылке: о привязке почты и об отвязке пишет бот."""
+    owner, thief = dual.tg(5550001), dual.mail("thief@example.test")
+    made = dual.call("POST", "/me/link", owner)
+    assert dual.call("POST", "/join", thief, json={"token": _token(made)}).status_code == 200
+    assert dual.call("DELETE", "/me/login-notice", thief).status_code == 403
+    assert len(_told(dual, 5550001)) == 1 and "привязана th***@e***.test" in _told(dual, 5550001)[0]
+    assert _unlink(dual, dual.admin, dual.tg_id, "email").status_code == 200
+    assert dual.call("GET", "/me", thief).status_code == 403
+    told = _told(dual, 5550001)
+    assert len(told) == 2 and "отвязал th***@e***.test" in told[1] and "thief@example.test" not in " ".join(told)
+    notice = dual.call("GET", "/me", owner).json()["user"]["login_notice"]
+    assert notice["action"] == "unlinked" and notice["count"] == 2 and notice["can_dismiss"] is True
+    assert dual.call("DELETE", "/me/login-notice", owner).status_code == 204
+
+
+def test_fa2_unlink_rules(dual):
+    """Только админ; не себе; не последний вход; не тот, которого нет; нет такого — 404; вид входа — tg|email."""
+    owner = dual.tg(5550001)
+    assert _unlink(dual, owner, dual.tg_id, "tg").status_code == 403                    # не админ
+    assert _unlink(dual, owner, dual.mail_id, "email").status_code == 403
+    me_self = _unlink(dual, dual.admin, dual.admin_id, "email")
+    assert me_self.status_code == 403 and _reason(me_self) == "self"
+    last = _unlink(dual, dual.admin, dual.tg_id, "tg")
+    assert last.status_code == 409 and _reason(last) == "last_login"
+    none = _unlink(dual, dual.admin, dual.tg_id, "email")
+    assert none.status_code == 409 and _reason(none) == "not_linked"
+    assert _unlink(dual, dual.admin, 99999, "tg").status_code == 404
+    assert _unlink(dual, dual.admin, dual.tg_id, "phone").status_code == 422
     assert dual.user(dual.tg_id).tg_user_id == 5550001
     with dual.hub.core.read() as conn:
-        told = [n["text"] for n in user_settings.pending_tg_notices(conn) if n["tg_user_id"] == 5550001]
-    assert len(told) == 2 and "привязана" in told[0] and "отклонена" in told[1]        # добавление и попытка
-    # владелец своим старым Telegram выкидывает чужую почту
-    assert dual.call("GET", "/me", owner).json()["user"]["link_options"]["replace"] == ["email", "tg"]
-    fix = dual.call("POST", "/me/link", owner, json={"replace": "email"})
-    assert fix.status_code == 201
-    assert invites.accept(dual.hub, fix.json()["links"]["web"].rsplit("/", 1)[1], email="mine@example.test")
-    assert dual.call("GET", "/me", thief_mail).status_code == 403
-    assert dual.call("DELETE", "/me/login-notice", owner).status_code == 204
+        assert not conn.execute("SELECT count(*) FROM core_audit WHERE action='user.link'").fetchone()[0]
 
 
-def test_t3r1_old_login_can_replace_itself_after_72h_only_if_it_was_linked(dual):
-    """Вход, привязанный ссылкой, через 72 ч может заменить сам себя (сменить свой Telegram), но не старшую почту."""
-    owner = dual.mail("mail@example.test")
-    token = dual.call("POST", "/me/link", owner).json()["links"]["web"].rsplit("/", 1)[1]
-    mine = dual.tg(7770003)
-    assert dual.call("POST", "/join", mine, json={"token": token}).status_code == 200
-    assert dual.call("POST", "/me/link", mine, json={"replace": "tg"}).status_code == 403
-    _age(dual.hub, dual.mail_id, "tg", 73)
-    assert dual.call("POST", "/me/link", mine, json={"replace": "tg"}).status_code == 201
-    assert dual.call("POST", "/me/link", mine, json={"replace": "email"}).status_code == 403
+def test_fa2_unlink_revokes_live_links_and_admin_in_other_budget_still_reads_only(dual):
+    owner = dual.tg(5550001)
+    made = dual.call("POST", "/me/link", owner)                     # живая ссылка на почту
+    assert made.status_code == 201
+    with dual.hub.core.write() as conn:                              # почта появилась (как будто иным путём)
+        conn.execute("UPDATE users SET email='own@example.test' WHERE id=?", (dual.tg_id,))
+    assert _unlink(dual, dual.admin, dual.tg_id, "email").status_code == 200
+    with pytest.raises(ApiError) as gone:                            # старая ссылка почту обратно не привяжет
+        invites.accept(dual.hub, _token(made), email="late@example.test")
+    assert gone.value.code.value == "not_found"
+    with dual.hub.core.read() as conn:
+        public = budgets.default_for(conn, users.by_id(conn, dual.tg_id)).public_id
+    me = dual.call("GET", "/me", {**dual.admin, "X-Budget-Id": public}).json()["user"]
+    assert me["current_role"] == "admin_view" and me["can_write"] is False
 
+
+def test_fa2_old_v62_keys_in_user_settings_are_ignored(dual):
+    """На проде в user_settings могут лежать ключи v62 и промежуточных правок — их не читаем и на них не падаем."""
+    with dual.hub.core.write() as conn:
+        for key, value in {"login_since": {"tg": "2026-12-01T10:00:00+06:00"}, "login_linked": {"tg": "x"},
+                           "link_issuers": {"5": {"from": "tg", "since": None}}, "replace_pending": {"id": 1},
+                           "former_tg": [{"tg": 1, "until": "2099-01-01"}],
+                           "login_notice": {"at": "2026-12-06T10:00:00+06:00", "login": "email",
+                                            "action": "replace_refused", "value": None, "by": "tg"}}.items():
+            user_settings._put(conn, dual.tg_id, key, value)
+    owner = dual.tg(5550001)
+    me = dual.call("GET", "/me", owner).json()["user"]
+    assert me["link_options"] == {"add": "email", "replace": []} and me["login_notice"]["action"] == "replace_refused"
+    made = dual.call("POST", "/me/link", owner)
+    assert made.status_code == 201
+    invites.accept(dual.hub, _token(made), email="own@example.test")
+    assert dual.call("GET", "/me", owner).json()["user"]["login_notice"]["action"] == "added"
+    assert dual.call("DELETE", "/me/login-notice", owner).status_code == 204          # tg закрыл «добавлена почта»…
+    left = dual.call("GET", "/me", owner).json()["user"]["login_notice"]
+    assert left["action"] == "replace_refused" and left["can_dismiss"] is False         # …а старую плашку о себе — нет
+    assert dual.call("DELETE", "/me/login-notice", dual.mail("own@example.test")).status_code == 204
+    assert dual.call("GET", "/me", owner).json()["user"]["login_notice"] is None
+
+
+def test_t3r12_admin_sees_when_each_login_was_linked(dual):
+    """T3-R12: в «Доступе» у каждого входа — дата привязки (по журналу user.link), чтобы админ видел, какой вход
+    новый, до отвязки. Вход с создания — null; отвязка сбрасывает; запись до v62 (без action) — тоже привязка."""
+    def row(uid):
+        return next(u for u in dual.call("GET", "/access", dual.admin).json()["users"] if u["id"] == uid)
+
+    assert row(dual.mail_id)["linked_at"] == {"email": None}
+    owner, thief = dual.mail("mail@example.test"), dual.tg(7770071)
+    assert dual.call("POST", "/join", thief, json={"token": _token(dual.call("POST", "/me/link", owner))}
+                     ).status_code == 200
+    linked = row(dual.mail_id)["linked_at"]
+    assert linked["email"] is None and linked["tg"] is not None
+    assert _unlink(dual, dual.admin, dual.mail_id, "tg").status_code == 200
+    assert row(dual.mail_id)["linked_at"] == {"email": None}
+    with dual.hub.core.write() as conn:             # запись волны 6 (до v62): только вид входа, без action
+        from budget.access import core
+        conn.execute("UPDATE users SET tg_user_id=5550072 WHERE id=?", (dual.mail_id,))
+        core.audit(conn, dual.mail_id, "bot", "user.link", f"user:{dual.mail_id}", {"login": "tg"})
+    assert row(dual.mail_id)["linked_at"]["tg"] is not None
+    assert dual.call("GET", "/access", owner).status_code == 403          # только админ
+
+
+def test_fa2_add_link_on_both_linked_and_notices_list(stand):
+    """Плашки — список (до 10); «добавлен вход» не закрывает сам новый вход; оба входа — ссылки нет."""
+    with stand.hub.core.write() as conn:
+        for n in range(12):
+            user_settings.add_notice(conn, 1, login="tg", action="added", value=f"id …{n:04d}", by="tg")
+        items = user_settings._notices(conn, 1)
+        assert len(items) == user_settings.MAX_NOTICES and items[-1]["value"] == "id …0011"
+        assert user_settings.login_notice(conn, 1)["count"] == user_settings.MAX_NOTICES
+        assert user_settings.can_dismiss(items[-1], "email", ["email", "tg"])
+        assert not user_settings.can_dismiss(items[-1], "tg", ["email", "tg"])
+        assert user_settings.can_dismiss(items[-1], "tg", ["tg"])
 
 # ------------------------------------------------------------------ T3-R2: в имени — хоть один видимый знак
-@pytest.mark.parametrize("raw", ["‍", "‍" * 60, "ㅤ", "⠀", "ﾠ ᅟ", " ‍ㅤ "])
+@pytest.mark.parametrize("raw", ["‍", "‍" * 60, "ㅤ", "⠀", "ﾠ ᅟ", " ‍ㅤ ", "\U0001d159",
+                                 "\U0001d159\U0001d173\U0001d17a", " \U0001d159 ⠀ "])
 def test_invisible_only_names_are_refused(stand, raw):
     assert stand.call("PATCH", "/me", BOB, json={"name": raw}).status_code == 422
     assert stand.call("PATCH", f"/access/budgets/{stand.b}", BOB, json={"name": raw}).status_code == 422

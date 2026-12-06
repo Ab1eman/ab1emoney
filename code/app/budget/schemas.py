@@ -192,6 +192,7 @@ class AccessUserOut(Out):
     last_seen_at: TS | None
     created_at: TS
     budget: dict | None              # свой бюджет {"id", "name"} или None (только смотрит чужие)
+    linked_at: dict = {}             # FA2/T3-R12: {вид входа: TS привязки ссылкой | None — давно, с создания}; только показ
 
 
 class AccessViewerOut(Out):

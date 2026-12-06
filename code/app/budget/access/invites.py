@@ -13,7 +13,7 @@ import sqlite3
 import threading
 import time
 from collections import deque
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from budget import timeutil
 from budget.access import budgets, core, user_settings, users
@@ -24,11 +24,10 @@ from budget.errors import ApiError, ErrorCode
 TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{43}")
 DEFAULT_DAYS = 3
 LINK_TTL = timedelta(days=1)            # добавить недостающий вход обычному пользователю
-LINK_TTL_SHORT = timedelta(hours=1)     # замена входа и любая ссылка админа (T3-8)
+LINK_TTL_SHORT = timedelta(hours=1)     # любая ссылка админа (T3-8)
 LINK_ADD = "Второй способ входа"
-LINK_REPLACE = "Замена входа"           # метка = подтверждение владельца аккаунта: эта ссылка МОЖЕТ заменить вход
+LINK_REPLACE = "Замена входа"           # метка ссылок замены из v62 (до FA2): при принятии — 409, ничего не меняют
 LOGINS = ("email", "tg")
-REPLACE_MIN_AGE = timedelta(hours=72)   # T3-R1: вход моложе 72 ч ничего не заменяет
 
 
 def token_hash(token: str) -> str:
@@ -84,87 +83,57 @@ def _has(user: User, kind: str):
     return user.email if kind == "email" else user.tg_user_id
 
 
-def _since(conn: sqlite3.Connection, user: User, kind: str):
-    """Когда вход этого вида привязан ссылкой; None — «старый» (был с создания аккаунта или до T3-R1)."""
-    ts = user_settings.login_since(conn, user.id).get(kind)
-    return datetime.fromisoformat(ts) if ts else None
+def missing_logins(user: User) -> list[str]:
+    return [k for k in LOGINS if not _has(user, k)]
 
 
-def replace_refusal(conn: sqlite3.Connection, user: User, session: str | None, target: str) -> str | None:
-    """T3-R1: можно ли из этого входа (session = "email"|"tg") выпустить «Заменить вход» target.
-    → None — можно, иначе причина. Заменять может только вход не моложе 72 ч и не моложе заменяемого: вход,
-    добавленный по утёкшей ссылке, не выбьет прежний. Админу — никогда (admin_relink)."""
-    if user.is_admin:
-        return "admin_relink"
-    if session not in LOGINS or not _has(user, session):
-        return "login_too_new"
-    mine, theirs = _since(conn, user, session), _since(conn, user, target)
-    if mine is not None and timeutil.now() - mine < REPLACE_MIN_AGE:
-        return "login_too_new"
-    if mine is not None and (theirs is None or mine > theirs):
-        return "login_too_new"
-    return None
+def _live_links(conn: sqlite3.Connection, user_id: int) -> list:
+    return conn.execute("SELECT * FROM invites WHERE for_user_id=? AND used_at IS NULL AND revoked_at IS NULL "
+                        "AND expires_at>?", (user_id, timeutil.now_ts())).fetchall()
 
 
-REFUSALS = {
-    "admin_relink": (ErrorCode.FORBIDDEN, "Вход админа заменяется только на сервере, не ссылкой."),
-    "login_too_new": (ErrorCode.FORBIDDEN, "Заменить вход можно только с прежнего входа, которым пользуешься "
-                      "не меньше 3 дней. Открой приложение там, где входил раньше."),
-}
+def revoke_links(conn: sqlite3.Connection, user_id: int) -> int:
+    """Погасить все живые ссылки «вход с другого устройства» человека → сколько погашено."""
+    now = timeutil.now_ts()
+    return sum(conn.execute("UPDATE invites SET revoked_at=? WHERE id=?", (now, r["id"])).rowcount
+               for r in _live_links(conn, user_id))
 
 
-def create_link(conn: sqlite3.Connection, user: User, channel: str, replace: str | None = None,
-                session: str | None = None) -> tuple[dict, str]:
+REPLACE_VIA_ADMIN = "Заменить вход может только администратор — напиши ему."
+
+
+def create_link(conn: sqlite3.Connection, user: User, channel: str, replace: str | None = None) -> tuple[dict, str]:
     """Свой способ входа (§2.3): почта (ссылка на /join за Access) или Telegram (/start inv_ в боте).
-    Это не раздача доступа — только свой способ входа. Защита от подмены входа (T3-8 = T5-6, T3-R1):
+    Это не раздача доступа — только свой НЕДОСТАЮЩИЙ вход (T3-8 = T5-6; FA2 — решение владельца 2026-12-06):
 
-    * без replace — ссылка только на НЕДОСТАЮЩИЙ вход (bind = его вид); оба уже есть → 409 both_linked;
-    * replace="tg"|"email" — владелец аккаунта сам подтверждает «заменить мой вход»; только с входа (session),
-      которому не меньше 72 ч и который не моложе заменяемого (403 login_too_new); админу нельзя (403 admin_relink);
-      любая попытка — плашка прочим входам и сообщение ботом;
+    * replace (любое значение) → 403 replace_via_admin: заменить вход сам пользователь не может, его прежний
+      вход отвязывает админ в «Доступе» (users.unlink), потом недостающий добавляется этой же ссылкой;
+      админу — 403 admin_relink (свой вход админ меняет на сервере);
+    * ссылка только на недостающий вход (bind = его вид, оба нет — any); оба есть → 409 both_linked;
     * новая ссылка гасит все прежние неиспользованные ссылки этого человека;
-    * срок — сутки на добавление, час на замену и для админа.
+    * срок — сутки, у админа час.
     """
     if replace is not None:
-        if replace not in LOGINS:
-            raise ApiError(ErrorCode.VALIDATION_ERROR, "Проверь поля.", {"fields": {"replace": "email или tg"}})
         if user.is_admin:
-            code, text = REFUSALS["admin_relink"]
-            raise ApiError(code, text, {"reason": "admin_relink"})
-        if not _has(user, replace):
-            replace = None                                  # заменять нечего — это обычное добавление
-    if replace is not None:
-        refusal = replace_refusal(conn, user, session, replace)
-        user_settings.note_replace_attempt(conn, user, replace, session, allowed=refusal is None)
-        core.audit(conn, user.id, channel, "user.link", f"user:{user.id}",     # список действий — схема core
-                   {"login": replace, "action": "replace_request", "from": session, "refused": refusal})
-        if refusal is not None:
-            code, text = REFUSALS[refusal]
-            raise RefusedKeep(code, text, {"reason": refusal})
-    if replace is not None:
-        bind, label, ttl = replace, LINK_REPLACE, LINK_TTL_SHORT
-    else:
-        missing = [k for k in LOGINS if not _has(user, k)]
-        if not missing:
-            raise ApiError(ErrorCode.IN_USE, "У тебя уже есть и почта, и Telegram. Сменить один из них — «Заменить вход».",
-                           {"reason": "both_linked"})
-        bind = missing[0] if len(missing) == 1 else "any"
-        label, ttl = LINK_ADD, (LINK_TTL_SHORT if user.is_admin else LINK_TTL)
+            raise ApiError(ErrorCode.FORBIDDEN, "Вход админа заменяется только на сервере, не ссылкой.",
+                           {"reason": "admin_relink"})
+        raise ApiError(ErrorCode.FORBIDDEN, REPLACE_VIA_ADMIN, {"reason": "replace_via_admin"})
+    missing = missing_logins(user)
+    if not missing:
+        raise ApiError(ErrorCode.IN_USE, "У тебя уже есть и почта, и Telegram. " + REPLACE_VIA_ADMIN,
+                       {"reason": "both_linked"})
+    bind = missing[0] if len(missing) == 1 else "any"
+    ttl = LINK_TTL_SHORT if user.is_admin else LINK_TTL
     now = timeutil.now()
-    gone = conn.execute("UPDATE invites SET revoked_at=? WHERE for_user_id=? AND used_at IS NULL AND revoked_at IS NULL",
-                        (timeutil.to_ts(now), user.id)).rowcount
+    gone = revoke_links(conn, user.id)
     token = secrets.token_urlsafe(32)
     cur = conn.execute(
         "INSERT INTO invites (token_hash, label, created_by, creates_user, bind, for_user_id, expires_at, created_at) "
         "VALUES (?,?,?,?,?,?,?,?)",
-        (token_hash(token), label, user.id, 0, bind, user.id, timeutil.to_ts(now + ttl), timeutil.to_ts(now)))
+        (token_hash(token), LINK_ADD, user.id, 0, bind, user.id, timeutil.to_ts(now + ttl), timeutil.to_ts(now)))
     core.audit(conn, user.id, channel, "invite.create", f"invite:{cur.lastrowid}",
-               {"kind": "link", "bind": bind, "replace": replace, "revoked_old": gone})
+               {"kind": "link", "bind": bind, "revoked_old": gone})
     return conn.execute("SELECT * FROM invites WHERE id=?", (cur.lastrowid,)).fetchone(), token
-
-
-class RefusedKeep(ApiError):
-    """Отказ, после которого запись в базу (плашка, журнал попытки) должна сохраниться: маршрут коммитит её."""
 
 
 def find(conn: sqlite3.Connection, token: str):
@@ -291,23 +260,24 @@ def _accept(hub, token: str, *, email: str | None, tg_user_id: int | None, name:
                             "AND expires_at>?", (timeutil.now_ts(), r["id"], timeutil.now_ts()))
         if done.rowcount != 1:
             raise invalid()
-        if r["for_user_id"] is not None:                       # привязка способа входа к себе (T3-8)
+        if r["for_user_id"] is not None:                       # привязка недостающего входа к себе (T3-8, FA2)
             target = users.by_id(conn, r["for_user_id"])
             if target is None or target.disabled or (existing and existing.id != target.id):
                 raise invalid()
+            if r["label"] == LINK_REPLACE:
+                # ссылка «Заменить вход», выпущенная до FA2 (v62): больше ничего не заменяет и не добавляет;
+                # отказ откатывает транзакцию — вход владельца цел
+                raise ApiError(ErrorCode.IN_USE, "Ссылки на замену входа больше не действуют. " + REPLACE_VIA_ADMIN,
+                               {"reason": "replace_link_retired"})
             kind = "email" if email else "tg"
-            replace = r["label"] == LINK_REPLACE and not target.is_admin
             # отказ (409 login_taken_self) откатывает транзакцию: ссылка не сгорает, вход владельца цел
-            changed = users.link(conn, target.id, email=email, tg_user_id=tg_user_id, replace=replace)
+            changed = users.link(conn, target.id, email=email, tg_user_id=tg_user_id)
             user_id = target.id
             if kind in changed:
-                old = changed[kind]
-                user_settings.mark_login(conn, user_id, kind)
+                value = email.strip().lower() if email else tg_user_id
                 core.audit(conn, user_id, channel, "user.link", f"user:{user_id}",
-                           {"login": kind, "action": "replaced" if old else "added", "old": old,
-                            "new": users.mask(kind, email.strip().lower() if email else tg_user_id)})
-                user_settings.note_login_change(conn, target, kind, email.strip().lower() if email else tg_user_id,
-                                                old)
+                           {"login": kind, "action": "added", "old": None, "new": users.mask(kind, value)})
+                user_settings.note_login_added(conn, target, kind, value)
         else:
             if existing is not None and existing.disabled:
                 raise invalid()

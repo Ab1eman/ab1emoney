@@ -1,7 +1,8 @@
 """Аккаунты (docs/accounts.md §2–§4, contract.md §4.18): /me, /join, /setup, /access*.
 
 Доступ раздаёт только админ (п. 28а): приглашения, выдача и отзыв просмотра, список людей, журнал.
-Остальные видят только себя (/me) и могут сменить своё имя и привязать почту к себе (/me/link).
+Остальные видят только себя (/me) и могут сменить своё имя и привязать недостающий вход к себе (/me/link).
+Заменить вход сам человек не может (FA2): прежний вход отвязывает админ (DELETE /access/users/{id}/login/{вид}).
 """
 from __future__ import annotations
 
@@ -21,8 +22,8 @@ router = APIRouter()
 
 
 class LinkIn(S.In):
-    """POST /me/link (T3-8): без тела — добавить недостающий вход; {"replace": "tg"|"email"} — владелец аккаунта
-    сам подтверждает, что ссылка ЗАМЕНИТ этот вход (не админу)."""
+    """POST /me/link (T3-8): без тела — добавить недостающий вход. {"replace": …} принимается только ради понятного
+    отказа: 403 replace_via_admin (FA2 — заменить вход может только админ), у админа 403 admin_relink."""
     replace: Literal["tg", "email"] | None = None
 
 
@@ -60,14 +61,11 @@ def _session_login(request: Request) -> str | None:
     return None
 
 
-def _link_options(conn, user, session: str | None) -> dict:
-    """Что даст «Вход с другого устройства» (T3-8): add — какой вход добавится ссылкой (None — оба уже есть),
-    replace — какие входы ЭТОТ вход может заменить ссылкой «Заменить вход» (T3-R1: только вход старше 72 ч и не
-    моложе заменяемого; админу — никакие, только на сервере)."""
-    missing = [k for k in invites.LOGINS if not invites._has(user, k)]
-    return {"add": None if not missing else (missing[0] if len(missing) == 1 else "any"),
-            "replace": [k for k in invites.LOGINS if invites._has(user, k)
-                        and invites.replace_refusal(conn, user, session, k) is None]}
+def _link_options(user) -> dict:
+    """Что даст «Вход с другого устройства» (T3-8): add — какой вход добавится ссылкой (None — оба уже есть).
+    replace — всегда [] (FA2: заменить вход может только админ); поле оставлено, чтобы интерфейс v62 не сломался."""
+    missing = invites.missing_logins(user)
+    return {"add": None if not missing else (missing[0] if len(missing) == 1 else "any"), "replace": []}
 
 
 def _me(request: Request, user) -> dict:
@@ -77,7 +75,7 @@ def _me(request: Request, user) -> dict:
         default = budgets.default_for(conn, user)
         notice = user_settings.login_notice(conn, user.id)
         session = _session_login(request)
-        options = _link_options(conn, user, session)
+        options = _link_options(user)
         if notice is not None:
             notice["can_dismiss"] = any(user_settings.can_dismiss(i, session, user.login)
                                         for i in user_settings._notices(conn, user.id))
@@ -135,26 +133,19 @@ def patch_reminders(request: Request, body: ReminderPatchStrict):
 
 @router.post("/me/link", dependencies=[policy("user")])
 def link_me(request: Request, body: LinkIn | None = None):
-    """«Вход с другого устройства»: одноразовая ссылка для себя. Добавляет НЕДОСТАЮЩИЙ вход; заменить имеющийся —
-    только {"replace": …} (подтверждение владельца аккаунта). Новая ссылка гасит прежние (T3-8 = T5-6)."""
+    """«Вход с другого устройства»: одноразовая ссылка для себя. Добавляет только НЕДОСТАЮЩИЙ вход; заменить
+    имеющийся нельзя (403 replace_via_admin — FA2). Новая ссылка гасит прежние (T3-8 = T5-6)."""
     user = current_user(request)
-    refused = None
     with _hub(request).core.write() as conn:
-        try:
-            row, token = invites.create_link(conn, user, _channel(request), replace=body.replace if body else None,
-                                             session=_session_login(request))
-        except invites.RefusedKeep as exc:          # отказ, но плашка и журнал попытки сохраняются (T3-R1)
-            refused = exc
-    if refused is not None:
-        raise refused
+        row, token = invites.create_link(conn, user, _channel(request), replace=body.replace if body else None)
     return api.respond(S.LinkOut, {"links": _links(request, token, telegram=row["bind"] != "email"),
                                    "expires_at": row["expires_at"]}, status=201)
 
 
 @router.delete("/me/login-notice", dependencies=[policy("user")])
 def dismiss_login_notice(request: Request):
-    """Закрыть плашки о входах (user.login_notice в /me). Закрывает только прежний вход: плашку о новом входе
-    (или о попытке замены) сам этот вход не снимет — 403 notice_needs_old_login (T3-R1)."""
+    """Закрыть плашки о входах (user.login_notice в /me). Закрывает только другой вход: плашку о новом входе сам
+    этот вход не снимет — 403 notice_needs_old_login (T3-R1)."""
     user = current_user(request)
     with _hub(request).core.write() as conn:
         closed, left = user_settings.dismiss_login_notice(conn, user.id, _session_login(request), user.login)
@@ -225,9 +216,11 @@ def _access(request: Request) -> dict:
             "SELECT m.user_id, b.public_id, b.name FROM memberships m JOIN budgets b ON b.id=m.budget_id "
             "WHERE m.role='owner'")}
         created = {r["id"]: r["created_at"] for r in conn.execute("SELECT id, created_at FROM users")}
+        linked = users.linked_at(conn)              # T3-R12: какой вход новый — видно до отвязки
         out_users = [{"id": u.id, "name": u.name, "login": u.login, "email": u.email, "tg_user_id": u.tg_user_id,
                       "is_admin": u.is_admin, "disabled": u.disabled, "last_seen_at": u.last_seen_at,
-                      "created_at": created[u.id], "budget": own.get(u.id)} for u in people]
+                      "created_at": created[u.id], "budget": own.get(u.id), "linked_at": linked.get(u.id, {})}
+                     for u in people]
         out_budgets = []
         for b in conn.execute("SELECT * FROM budgets ORDER BY id"):
             owner = budgets.owner_of(conn, b["id"])
@@ -301,6 +294,15 @@ def patch_user(request: Request, user_id: int, body: S.AccessUserPatch):
             users.set_disabled(conn, admin, user_id, bool(changes["disabled"]), _channel(request))
         if changes.get("name"):
             users.rename(conn, user_id, changes["name"], _channel(request), actor_id=admin.id)
+    return api.respond(S.AccessOut, _access(request))
+
+
+@router.delete("/access/users/{user_id}/login/{kind}", dependencies=[policy("admin")])
+def unlink_login(request: Request, user_id: int, kind: Literal["tg", "email"]):
+    """Отвязать вход другого пользователя (FA2): только админ, не себе, не последний вход. Дальше человек привязывает
+    недостающий вход обычной ссылкой «Вход с другого устройства»."""
+    with _hub(request).core.write() as conn:
+        users.unlink(conn, current_user(request), user_id, kind, _channel(request))
     return api.respond(S.AccessOut, _access(request))
 
 

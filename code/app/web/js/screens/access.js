@@ -5,15 +5,23 @@ import { html, render, ico, row, badge, seg, on, toast, openSheet, confirmSheet,
 import { apiGet, apiDirect, isMock } from "../api.js";
 import { topbar } from "./common.js";
 import { isAdmin, refreshMe } from "../accounts.js";
+import { S } from "../store.js";
 import { tg } from "../tg.js";
 
 const LOGIN = { tg: "Телеграм", email: "почта" };
+const LOGIN_ACC = { tg: "Телеграм", email: "почту" };
+// FA2: «Отвязать вход» — запись user.link с details.action = "unlinked"; added — человек сам добавил вход ссылкой
+const LINK_ACTION = { added: "привязал вход", unlinked: "отвязал вход", replaced: "заменил вход", replace_request: "запросил замену входа" };
 const ACTION = {
   "invite.create": "создал приглашение", "invite.accept": "принял приглашение", "invite.revoke": "отозвал приглашение",
   "membership.grant": "выдал просмотр", "membership.revoke": "закрыл просмотр", "user.disable": "отключил", "user.enable": "включил",
   "user.rename": "переименовал", "budget.create": "создан бюджет", "budget.rename": "переименовал бюджет", "budget.admin_view": "открыл на просмотр",
   "admin.setup": "первый запуск",
 };
+// T3-R12: когда привязан вход (linked_at из GET /access; null — давно, с создания) и сколько дней назад
+const FRESH_DAYS = 7;
+const daysAgo = ts => ts ? Math.floor((Date.now() - Date.parse(ts)) / 86400000) : null;
+const linkedText = (ts, k) => { const v = k === "email" ? "привязана" : "привязан"; return ts ? `${v} ${dt(ts).slice(0, 5)}.${new Date(ts).getFullYear()}` : `${v} давно`; };
 const why = e => e?.details?.fields ? Object.values(e.details.fields)[0] : e?.status === 0 ? "Нет связи — ничего не отправлено" : e?.message || "Не получилось";
 const dt = ts => { if (!ts) return ""; const d = new Date(ts); return `${String(d.getDate()).padStart(2, "0")}.${String(d.getMonth() + 1).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
 const seen = ts => {
@@ -93,18 +101,28 @@ export async function mount(el, params, ctx) {
     if (audit.err) return html`<div class="card">${empty({ emoji: "📡", title: "Журнал не загрузился", text: why(audit.err) })}</div>`;
     if (!audit.length) return html`<div class="card">${empty({ emoji: "🗒️", title: "Журнал пуст" })}</div>`;
     const bname = t => { const id = String(t || "").replace(/^budget:/, ""); return (data.budgets || []).find(b => b.id === id)?.name || t; };
-    return html`<div class="card list">${audit.map(a => row({ title: `${a.user?.name || "система"} — ${ACTION[a.action] || a.action}`,
+    const what = a => a.action === "user.link" ? `${LINK_ACTION[a.details?.action] || "вход"}${a.details?.login ? ` (${LOGIN[a.details.login] || a.details.login})` : ""}` : ACTION[a.action] || a.action;
+    return html`<div class="card list">${audit.map(a => row({ title: `${a.user?.name || "система"} — ${what(a)}`,
       sub: `${dt(a.ts)}${a.channel ? ` · ${a.channel === "bot" ? "бот" : a.channel === "miniapp" ? "Mini App" : "веб"}` : ""}${a.target ? ` · ${String(a.target).startsWith("budget:") ? bname(a.target) : a.target}` : ""}` }))}</div>`;
   }
   function draw() { render(el, view()); }
 
-  // ---- человек: имя, отключить/включить
+  // ---- человек: имя, отвязать вход (FA2), отключить/включить
   function userSheet(u) {
+    // FA2: вход заменяет только админ — отвязывает прежний, человек добавляет новый своей ссылкой.
+    // Не себе (свой вход админ меняет на сервере) и не последний вход (для этого — «Отключить вход»)
+    const self = u.id === S.me?.user?.id;
+    const logins = u.login || [];
+    const canUnlink = !self && logins.length > 1;
     const s = openSheet({ roOk: true,
       title: u.name,
       body: html`<label class="field"><span class="field-label">Имя</span><input class="input input-lg" name="name" maxlength="60" value="${u.name}"></label>
         <p class="field-hint">${[(u.login || []).map(l => LOGIN[l] || l).join(" + "), u.email, u.tg_user_id ? `Telegram id ${u.tg_user_id}` : "", seen(u.last_seen_at)].filter(Boolean).join(" · ")}</p>
         <button class="btn btn-primary btn-lg btn-block" data-ok>Сохранить</button>
+        ${logins.length ? html`<p class="field-hint">${logins.map(k => `${LOGIN[k] || k} — ${linkedText(u.linked_at?.[k], k)}`).join(" · ")}</p>` : ""}
+        ${canUnlink ? html`<div class="btn-col">${logins.map(k => html`<button class="btn btn-block btn-danger-soft" data-unlink="${k}">${ico("x", { size: 18 })} Отвязать ${LOGIN_ACC[k] || k}</button>`)}</div>
+          <p class="field-hint">Отвязать — если вход потерян или чужой. Человек потом сам привяжет новый: «Настройки → Вход с другого устройства».</p>`
+          : !self && logins.length === 1 ? html`<p class="field-hint">Вход один — отвязать нельзя. Закрыть доступ — «Отключить вход».</p>` : ""}
         ${u.is_admin ? "" : html`<button class="btn btn-block ${u.disabled ? "" : "btn-danger-soft"}" data-dis>${ico(u.disabled ? "check" : "lock", { size: 18 })} ${u.disabled ? "Включить" : "Отключить вход"}</button>`}`,
     });
     s.body.querySelector("[data-ok]").onclick = async () => {
@@ -112,6 +130,16 @@ export async function mount(el, params, ctx) {
       if (!name || name === u.name) { s.close(); return; }
       try { await act("PATCH", `access/users/${u.id}`, { name }, "Сохранил"); s.close(); } catch {}
     };
+    s.body.querySelectorAll("[data-unlink]").forEach(b => b.addEventListener("click", async () => {
+      const k = b.dataset.unlink, stay = logins.find(x => x !== k), other = LOGIN[stay] || "другой вход";
+      // T3-R12: остающийся вход свежий — просьба «отвяжи старый» могла прийти от того, кто его перехватил
+      const days = daysAgo(u.linked_at?.[stay]);
+      const fresh = days !== null && days < FRESH_DAYS;
+      const plain = `Этим входом больше нельзя будет войти. Останется ${other}. Человек увидит плашку${logins.includes("tg") ? ", Телеграм аккаунта получит сообщение" : ""}.`;
+      const text = fresh ? html`<span class="note warn fresh-login" role="alert">${ico("alert", { size: 18 })}<span>Остающийся вход (${other}) привязан ${days === 0 ? "сегодня" : days === 1 ? "вчера" : `${days} дн. назад`}. Если просьба пришла с него — сначала проверь через старый вход (${LOGIN[k] || k}).</span></span><br>${plain}` : plain;
+      if (!(await confirmSheet({ roOk: true, title: `Отвязать ${LOGIN_ACC[k] || k} у «${u.name}»?`, danger: true, ok: "Отвязать", text }))) return;
+      try { await act("DELETE", `access/users/${u.id}/login/${k}`, null, "Вход отвязан"); s.close(); } catch {}
+    }));
     s.body.querySelector("[data-dis]")?.addEventListener("click", async () => {
       if (!u.disabled && !(await confirmSheet({ roOk: true, title: `Отключить вход для «${u.name}»?`, text: "Человек сразу потеряет доступ к приложению и боту. Его бюджет и записи останутся, включить можно обратно.", ok: "Отключить", danger: true }))) return;
       try { await act("PATCH", `access/users/${u.id}`, { disabled: !u.disabled }, u.disabled ? "Вход включён" : "Вход отключён"); s.close(); } catch {}

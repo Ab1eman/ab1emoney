@@ -91,8 +91,9 @@ export function loginNotice() {
   if (!n) return "";
   const what = (n.login === "tg" ? "Телеграм" : "почта") + (n.value ? ` ${n.value}` : "");
   const when = n.at ? ` ${n.at.slice(8, 10)}.${n.at.slice(5, 7)} в ${n.at.slice(11, 16)}` : "";
-  // FA T3-R1: четыре вида плашки; «Понятно» — только если сервер разрешает закрыть с этого входа
-  const text = { replaced: `Вход в аккаунт заменён${when}: ${what}.`, replace_requested: `Запрошена замена входа${when}: ${what}.`,
+  // FA T3-R1 / FA2: added — привязан вход, unlinked — админ отвязал (replace_* — старые плашки v62);
+  // «Понятно» — только если сервер разрешает закрыть с этого входа
+  const text = { unlinked: `Администратор отвязал вход${when}: ${what}.`, replaced: `Вход в аккаунт заменён${when}: ${what}.`, replace_requested: `Запрошена замена входа${when}: ${what}.`,
     replace_refused: `Кто-то пытался заменить вход${when}: ${what} — отказано.` }[n.action] || `К аккаунту привязан новый вход${when}: ${what}.`;
   const more = n.count > 1 ? ` И ещё ${n.count - 1} о входе.` : "";
   return html`<div class="note warn login-notice" role="status">${ico("alert", { size: 18 })}<span>${text}${more} Если это не ты — напиши администратору.</span>
@@ -100,7 +101,7 @@ export function loginNotice() {
 }
 /** FA T3-R1: понятный текст отказа по входам (код — в details.reason ответа 403). */
 const LOGIN_ERR = {
-  login_too_new: "Заменить вход можно с входа, привязанного больше 3 дней назад. Открой приложение там, где входил раньше.",
+  replace_via_admin: "Заменить вход может только администратор — напиши ему.",
   notice_needs_old_login: "Эту плашку закрывает прежний вход — открой приложение там, где входил раньше.",
 };
 export const loginErrText = e => LOGIN_ERR[e?.details?.reason] || LOGIN_ERR[e?.code] || e?.message || "Не получилось";
