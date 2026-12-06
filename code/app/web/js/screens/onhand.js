@@ -3,14 +3,17 @@
 // покупки — у каждой строки галочка «учитывать» (пересчёт сразу, на клиенте, по тем же формулам).
 // Курс $ с пометкой НБКР/ручной и кнопкой «задать вручную».
 import { html, raw, render, ico, amt, badge, openSheet, toast, on, $, empty, skeletonHero, skeletonRows, promptSheet, row } from "../ui.js";
-import { fmtRate, money, fmtNum, fmtMonth, fmtWindow, fmtDate, parseAmount, toInput, todayStr, days, thisMonth, MONTHS_GEN } from "../format.js";
+import { fmtRate, money, fmtNum, fmtMonth, fmtWindow, fmtDate, parseAmount, toInput, todayStr, days, thisMonth, addMonths, MONTHS_GEN } from "../format.js";
 import { savingsAccount } from "../store.js";
 import { S, entityPatch, entityValue, applyEntity, onChange, onStale } from "../store.js";
-import { obligationSheet, incomeSheet, purchaseSheet, unreceiveIncome } from "./planforms.js";
+import { obligationSheet, incomeSheet, purchaseSheet, unreceiveIncome, linkReceived } from "./planforms.js";
 import { apiGet, apiSend, invalidate, isMock } from "../api.js";
-import { topbar } from "./common.js";
+import { topbar, monthFrom } from "./common.js";
 import { tg } from "../tg.js";
 
+// T2-11: сумма от миллиона сом (минорные единицы) — шапке блока можно перенести её на вторую строку
+const wideAmt = v => (Math.abs(v || 0) >= 1e8 ? "wide" : "");
+const BAL_OFF_CODES = new Set(["balances_all_off", "balances_off", "accounts_all_off"]);
 const BLOCKS = [
   { k: "balances", title: "Остатки", sign: 1, sub: "без кредитки; счета в $ — в сомах по курсу", ico: "wallet" },
   { k: "incomes", title: "Ждём доходы", sign: 1, sub: "зарплаты и выплаты месяца", ico: "arrowDown" },
@@ -21,7 +24,7 @@ const BLOCKS = [
 ];
 
 export async function mount(el, params, ctx) {
-  const month = params.month || thisMonth();
+  const month = monthFrom(params, thisMonth(), { max: addMonths(thisMonth(), 24) }); // T6-R5: прогноз бывает и на будущий месяц
   const st = { open: new Set(["incomes", "returns"]), variant: localStorage.getItem("onhand_variant") || "a", local: {} };
   let fc = null, err = null, vers = {};
 
@@ -90,8 +93,9 @@ export async function mount(el, params, ctx) {
       <div class="hero">
         <div class="hero-top"><div class="hero-label">${ico("wallet", { size: 16 })} На руках к ${endDay} ${MONTHS_GEN[Number(month.slice(5)) - 1]}</div>
           <button class="hero-pill" data-act="rate">${rateTxt} · ${rate.source === "manual" ? "ручной" : rate.source === "nbkr" ? "НБКР" : "авто"}</button></div>
-        <div class="amt big" data-big data-tween data-val="${Math.round(big / 100) * 100}">${fmtNum(Math.round(big / 100) * 100, { decimals: 0 })}<small>&nbsp;сом</small></div>
+        <div class="amt big ${fmtNum(Math.round(big / 100) * 100, { decimals: 0 }).length > 9 ? "long" : ""}" data-big data-tween data-val="${Math.round(big / 100) * 100}">${fmtNum(Math.round(big / 100) * 100, { decimals: 0 })}<small>&nbsp;сом</small></div>
         <div class="hero-sub">${st.variant === "a" ? "все деньги месяца минус обязательные и кредитка" : `и это после обычных трат ≈ ${money(fc.avg_spend.per_day, { round: true })} в день`}</div>
+        ${balancesNote() ? html`<div class="hero-note">${balancesNote()}</div>` : ""}
         <div class="hero-variants">
           <button class="hero-cell ${st.variant === "a" ? "sel" : ""}" data-act="variant" data-v="a"><div class="k">(а) все деньги</div><div class="v" data-tween data-val="${c.a}">${fmtNum(c.a, { decimals: 0 })} <small>сом</small></div></button>
           <button class="hero-cell ${st.variant === "b" ? "sel" : ""}" data-act="variant" data-v="b"><div class="k">(б) после трат</div><div class="v" data-tween data-val="${c.b}">${fmtNum(c.b, { decimals: 0 })} <small>сом</small></div></button>
@@ -108,18 +112,18 @@ export async function mount(el, params, ctx) {
       </button>
       ${fc.goals != null ? html`<a class="card saved-box goals-box" href="#/goals">
         <span class="acc-ico">${ico("target", { size: 20 })}</span>
-        <span class="pick-main"><small>Цели · отложить в этом месяце</small>${c.goals ? money(c.goals, { round: true }) : "нет целей в прогнозе"}</span>
+        <span class="pick-main"><small>Цели · отложить в этом месяце</small>${c.goals ? money(c.goals, { round: true }) : html`<span class="pick-none">нет целей в прогнозе</span>`}</span>
         <span class="link-btn">${c.goals ? "цели" : "добавить"}</span>
       </a>` : ""}
       <div class="stats">
         <div class="stat"><div class="k">После обычных трат</div><div class="v ${c.after < 0 ? "neg" : ""}" data-tween data-val="${c.after}">${fmtNum(c.after, { decimals: 0 })} <small>сом</small></div><div class="d dim">${fmtNum(c.apd, { decimals: 0 })} сом в день</div></div>
         <div class="stat"><div class="k">Обычные траты</div><div class="v">${fmtNum(fc.avg_spend.per_day, { decimals: 0 })} <small>/день</small></div><div class="d dim">≈ ${money(fc.avg_spend.per_month, { round: true })} в месяц</div></div>
       </div>
-      ${(fc.warnings || []).map(w => html`<div class="note warn">${ico("alert", { size: 18 })}<span>${w.text}${w.ref?.entity === "purchase" ? html` <button class="link-btn" data-act="purchase-amount" data-id="${w.ref.id}">вписать сумму</button>` : ""}</span></div>`)}
+      ${(fc.warnings || []).filter(w => !BAL_OFF_CODES.has(w.code)).map(w => html`<div class="note warn">${ico("alert", { size: 18 })}<span>${w.text}${w.ref?.entity === "purchase" ? html` <button class="link-btn" data-act="purchase-amount" data-id="${w.ref.id}">вписать сумму</button>` : ""}${w.code === "income_maybe_received" && w.ref?.entity === "expected_income" && w.ref.operation_id ? html` <button class="link-btn" data-act="recv" data-id="${w.ref.id}" data-op="${w.ref.operation_id}" data-day="${w.ref.day || ""}">отметить «пришло»</button>` : ""}</span></div>`)}
       </div><div>
       ${BLOCKS.map(b => block(b, c))}
       <div class="card fc-block ${st.open.has("avg") ? "open" : ""}">
-        <div class="fc-head" data-act="toggle" data-k="avg"><span class="sign-ico n">≈</span><span class="t">Обычные траты<small>${fc.avg_spend.excluded_note}</small></span>${amt(-fc.avg_spend.remaining, { round: true })}<span class="chev">${ico("chevD", { size: 18 })}</span></div>
+        <div class="fc-head ${wideAmt(fc.avg_spend.remaining)}" data-act="toggle" data-k="avg"><span class="sign-ico n">≈</span><span class="t">Обычные траты<small>${fc.avg_spend.excluded_note}</small></span><span class="fc-tail">${amt(-fc.avg_spend.remaining, { round: true })}<span class="chev">${ico("chevD", { size: 18 })}</span></span></div>
         <div class="fc-body"><div style="padding:12px 16px" class="formula">Среднее за ${fc.avg_spend.months.map(m => fmtMonth(m).split(" ")[0].toLowerCase()).join(", ")}: <b>${money(fc.avg_spend.per_month, { round: true })}</b> в месяц,
           <b>${money(fc.avg_spend.per_day)}</b> в день × ${days(fc.days_left)} = <b>${money(fc.avg_spend.remaining, { round: true })}</b>. Это разница между (а) и (б).</div></div>
       </div>
@@ -138,9 +142,9 @@ export async function mount(el, params, ctx) {
     if (!items.length && !addable) return "";
     const open = st.open.has(b.k);
     return html`<div class="card flush fc-block ${open ? "open" : ""}">
-      <div class="fc-head" data-act="toggle" data-k="${b.k}" role="button"><span class="sign-ico ${b.sign > 0 ? "p" : "m"}">${b.sign > 0 ? "+" : "−"}</span>
-        <span class="t">${b.title}<small>${items.length} · ${b.sub}</small></span>${amt(b.sign * c.tot[b.k], { round: true })}${addable ? html`<button class="icon-btn fc-add" data-act="add" data-k="${b.k}" aria-label="Добавить ${addable}">${ico("plus", { size: 20 })}</button>` : ""}<span class="chev">${ico("chevD", { size: 18 })}</span></div>
-      <div class="fc-body">${!items.length ? html`<div class="row no-lead"><div class="row-main"><div class="row-sub">Пока пусто — «+» добавит ${addable}</div></div></div>` : ""}${items.map(it => {
+      <div class="fc-head ${wideAmt(c.tot[b.k])}" data-act="toggle" data-k="${b.k}" role="button"><span class="sign-ico ${b.sign > 0 ? "p" : "m"}">${b.sign > 0 ? "+" : "−"}</span>
+        <span class="t">${b.title}<small>${items.length} · ${b.sub}</small></span><span class="fc-tail">${amt(b.sign * c.tot[b.k], { round: true })}${addable ? html`<button class="icon-btn fc-add" data-act="add" data-k="${b.k}" aria-label="Добавить ${addable}">${ico("plus", { size: 20 })}</button>` : ""}<span class="chev">${ico("chevD", { size: 18 })}</span></span></div>
+      <div class="fc-body">${!items.length ? html`<div class="row no-lead fc-empty"><div class="row-main"><div class="row-sub">Пока пусто — «+» добавит ${addable}</div></div></div>` : ""}${items.map(it => {
         const on = included(it);
         const unknown = it.ref.entity === "purchase" && amountOf(it) === 0;
         // «Асанов Бакыт — вернёт около 5-го, вместе с зарплатой» → имя в заголовок, слова — в подпись
@@ -160,7 +164,15 @@ export async function mount(el, params, ctx) {
           <div class="row-lead"><button type="button" class="check-btn" data-act="inc" data-key="${it.ref.entity}:${it.ref.id}" aria-pressed="${on ? "true" : "false"}" aria-label="Учитывать в прогнозе"><span class="check ${on ? "on" : ""}">${ico("check", { size: 16, stroke: 3 })}</span></button></div>
           <div class="row-main"><div class="row-title">${title}</div>${sub ? html`<div class="row-sub">${sub}</div>` : ""}</div>
           <div class="row-side">${unknown ? html`<button class="btn btn-sm btn-soft" data-act="purchase-amount" data-id="${it.ref.id}">сумма</button>` : amt(b.sign * amountOf(it), { color: b.sign > 0 })}</div></div>`;
-      })}</div></div>`;
+      })}${addable ? html`<button type="button" class="fc-add-row" data-act="add" data-k="${b.k}">${ico("plus", { size: 18 })} Добавить ${addable}</button>` : ""}</div></div>`;
+  }
+  // Решение 9 (владелец 2026-12-06): остатки счетов выключены из прогноза специально — тихая серая строка, без
+  // призыва включить. Текст даёт ядро (FM: fc.balances_note); на старом ядре считаем сами по счетам.
+  function balancesNote() {
+    if ("balances_note" in fc) return fc.balances_note || "";
+    if ((fc.warnings || []).some(w => BAL_OFF_CODES.has(w.code))) return "Остатки счетов не учитываются";
+    const accs = (S.meta?.accounts || []).filter(a => !a.is_archived && a.kind !== "credit_card");
+    return accs.length > 0 && accs.every(a => !entityValue("account", a.id, "in_forecast", a.in_forecast)) ? "Остатки счетов не учитываются" : "";
   }
   function fmtWindowFor(it) {
     const cal = { expected_income: "income", promise: "promise" }[it.ref.entity];
@@ -214,6 +226,11 @@ export async function mount(el, params, ctx) {
       if (k === "incomes") incomeSheet(null, done);
       if (k === "obligations") obligationSheet(null, done);
       if (k === "purchases") purchaseSheet(null, done);
+      return;
+    }
+    if (a === "recv") { // FM T4-4: доход уже записан — привязать его к ожиданию (новую запись не создаём)
+      const src = vers["expected_income:" + b.dataset.id];
+      if (src) await linkReceived(applyEntity("expected_income", src), Number(b.dataset.op), b.dataset.day ? fmtDate(b.dataset.day) : "", { onDone: reloadSoon });
       return;
     }
     if (a === "unreceive") {

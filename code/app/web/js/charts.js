@@ -43,8 +43,21 @@ export function donut(items, { size = 196, stroke = 26, gap = 2.2 } = {}) {
   const total = items.reduce((s, x) => s + Math.max(0, x.value), 0) || 1;
   const R = (size - stroke) / 2, C = 2 * Math.PI * R, cx = size / 2;
   let off = 0;
-  const segs = items.filter(x => x.value > 0).map((x, i) => {
-    const len = (x.value / total) * C;
+  // T6-8: тонкий сегмент (≈0,3 %) — видимая дуга не меньше 3°, остальные чуть ужимаются; у дуг меньше 12° — невидимая
+  // широкая зона захвата, и они рисуются поверх соседей (иначе наведение и палец попадают в соседний сегмент)
+  const pos = items.filter(x => x.value > 0);
+  const MIN = (C * 3) / 360, HIT = (C * 12) / 360;
+  const raw0 = pos.map(x => (x.value / total) * C);
+  const lack = raw0.reduce((s, l) => s + (l < MIN ? MIN - l : 0), 0), big = raw0.reduce((s, l) => s + (l >= MIN ? l : 0), 0);
+  const k = pos.length > 1 && big > lack ? (big - lack) / big : 1;
+  const lens = raw0.map(l => (l < MIN && k < 1 ? MIN : l * k));
+  const thin = [];
+  // зона захвата тонкого сегмента растёт только в сторону широкого соседа: у двух тонких рядом зоны не перекрываются
+  const isThin = j => j >= 0 && j < lens.length && lens[j] < HIT;
+  const ext = (j, dir) => (isThin(j + dir) ? 0 : (HIT - lens[j]) / 2);
+  const hitLen = j => lens[j] + ext(j, -1) + ext(j, 1);
+  const segs = pos.map((x, i) => {
+    const len = lens[i];
     const dash = Math.max(0.5, len - (items.length > 1 ? gap : 0));
     const mid = ((off + len / 2) / C) * 2 * Math.PI - Math.PI / 2;
     const share = x.share ?? Math.round((1000 * x.value) / total) / 10;
@@ -55,10 +68,13 @@ export function donut(items, { size = 196, stroke = 26, gap = 2.2 } = {}) {
     const c = x.center || { k: x.name || x.key, v: fmtNum(x.value, { decimals: 0 }), s: shareTxt };
     const s = `<g class="fx-seg-g" style="--dx:${r1(Math.cos(mid) * 7)}px;--dy:${r1(Math.sin(mid) * 7)}px" ${fxAttrs(tip, { href: x.href, i, extra: `data-c1="${esc(c.k)}" data-c2="${esc(c.v)}" data-c3="${esc(c.s || "")}" data-key="${esc(x.key)}"` })}>
       <circle class="donut-seg fx-seg" style="--i:${i}" data-key="${esc(x.key)}" cx="${cx}" cy="${cx}" r="${R}" fill="none" stroke="${x.color}" stroke-width="${stroke}"
-      stroke-dasharray="${r1(dash)} ${r1(C - dash)}" stroke-dashoffset="${r1(-off)}" transform="rotate(-90 ${cx} ${cx})" stroke-linecap="butt"/></g>`;
+      stroke-dasharray="${r1(dash)} ${r1(C - dash)}" stroke-dashoffset="${r1(-off)}" transform="rotate(-90 ${cx} ${cx})" stroke-linecap="butt"/>${len < HIT
+        ? `<circle class="fx-hit" cx="${cx}" cy="${cx}" r="${R}" fill="none" stroke="transparent" stroke-width="${stroke + 14}" pointer-events="stroke"
+      stroke-dasharray="${r1(hitLen(i))} ${r1(C - hitLen(i))}" stroke-dashoffset="${r1(-(off - ext(i, -1)))}" transform="rotate(-90 ${cx} ${cx})"/>` : ""}</g>`;
     off += len;
+    if (len < HIT) { thin.push(s); return ""; }
     return s;
-  }).join("");
+  }).join("") + thin.join("");
   return `<svg class="chart fx donut" viewBox="-8 -8 ${size + 16} ${size + 16}" width="${size}" height="${size}" role="group" aria-label="Кольцо по группам">
     <circle cx="${cx}" cy="${cx}" r="${R}" fill="none" stroke="var(--surface-2)" stroke-width="${stroke}"/>${segs}</svg>`;
 }
@@ -168,8 +184,9 @@ export function gauge(score, { size = 120, color = "var(--pos)", tip = null } = 
   const R = size / 2 - 9, cx = size / 2, cy = size / 2 + 4;
   const C = Math.PI * R;
   const v = Math.max(0, Math.min(100, score ?? 0));
-  return `<svg class="chart fx gauge" viewBox="0 0 ${size} ${size / 2 + 14}" width="${size}" height="${size / 2 + 14}" role="group">
+  return `<svg class="chart fx gauge" viewBox="0 0 ${size} ${size / 2 + 14}" width="${size}" height="${size / 2 + 14}" role="group" aria-label="Надёжность">
     <g ${fxAttrs(tip || [`Надёжность ${score ?? "—"} из 100`])}>
+    <rect class="fx-hitbox" x="0" y="0" width="${size}" height="${size / 2 + 14}" fill="transparent"/>
     <path d="M${cx - R} ${cy} A${R} ${R} 0 0 1 ${cx + R} ${cy}" fill="none" stroke="var(--surface-3)" stroke-width="12" stroke-linecap="round"/>
     ${v > 0 ? `<path class="fx-arc" d="M${cx - R} ${cy} A${R} ${R} 0 0 1 ${cx + R} ${cy}" fill="none" stroke="${color}" stroke-width="12" stroke-linecap="round" stroke-dasharray="${r1((C * v) / 100)} ${r1(C)}"/>` : ""}
     </g></svg>`;

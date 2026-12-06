@@ -1,32 +1,59 @@
 // Общие части экранов: шапка, клавиатура суммы, выбор категории / счёта / человека,
 // карточка операции (правка всех полей), новый человек.
 import { html, raw, render, ico, amt, catIco, avatar, row, chip, toggle, badge, openSheet, toast, confirmSheet, on, esc } from "../ui.js";
-import { money, fmtNum, fmtRate, fmtDate, fmtTime, fmtDay, parseAmount, toInput, todayStr, nowTs, uuid } from "../format.js";
+import { money, fmtNum, fmtRate, fmtDate, fmtTime, fmtDay, parseAmount, toInput, todayStr, nowTs, uuid, thisMonth } from "../format.js";
 import { S, hasFeature, accounts, expenseGroups, incomeGroup, incomeGroups, accShort, patchOp, deleteOp, restoreOp, feeFor, allPeople, entityCreate, last } from "../store.js";
 import { opView, TYPE_VIEW, catEmoji, groupColor } from "../cats.js";
 import { tg } from "../tg.js";
-import { roBanner } from "../accounts.js";
+import { roBanner, readOnly, loginNotice } from "../accounts.js";
 
 // ------------------------------------------------------------------ шапка
+/** T6-6/T6-7: битый или несуществующий параметр в ссылке — тихо убрать его из адреса (без перехода и без hashchange) */
+export function dropParam(name) {
+  const [path, q = ""] = location.hash.split("?");
+  const u = new URLSearchParams(q);
+  if (!u.has(name)) return;
+  u.delete(name);
+  const s = u.toString();
+  history.replaceState(history.state, "", path + (s ? `?${s}` : ""));
+}
+const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+export const okMonth = m => typeof m === "string" && MONTH_RE.test(m);
+/** T6-R5: месяц из адреса. Пусто — fallback; не разобрался или вне диапазона (раньше 2000-01 или позже max) —
+ *  тоже fallback, а параметр молча убирается из адреса. max по умолчанию — текущий месяц (будущего в фактах нет). */
+export function monthFrom(params, fallback, { max = thisMonth() } = {}) {
+  const m = params?.month;
+  if (m == null || m === "") return fallback;
+  if (okMonth(m) && m >= "2000-01" && m <= max) return m;
+  dropParam("month");
+  return fallback;
+}
+
 export function topbar({ title, sub = "", back = false, actions = "" }) {
   return html`<header class="topbar ${back ? "has-back" : ""}">
     ${back ? html`<button class="icon-btn" data-nav-back aria-label="Назад">${ico("chevL")}</button>` : ""}
     <h1>${title}${sub ? html` <span class="sub">${sub}</span>` : ""}</h1>
-    <div class="topbar-actions"><span data-status></span>${actions}</div></header>${roBanner()}`;
+    <div class="topbar-actions"><span data-status></span>${actions}</div></header>${roBanner()}${loginNotice()}`;
 }
 
 // ------------------------------------------------------------------ подписи операций
+// T1-3: ручная запись с человеком (угощение, перевод другу) — ядро подставляло имя человека в «где» на момент записи;
+// после переименования там оставалось старое имя. Заголовок такой записи — всегда нынешнее имя человека, а «где»
+// (если там что-то своё, не имя) — в подписи. В выписке «где» — написание банка, оно остаётся заголовком.
+const personFirst = op => !!op.person_name && op.source !== "import" && (op.type === "expense" || op.type === "income");
+const realMerchant = op => (op.merchant && !/^[\d\s.*#-]+$/.test(op.merchant) ? op.merchant : null); // «444» (номер QR-кассы) — не имя
 export function opTitle(op) {
   if (op.is_fee) return "Комиссия 3%";
   if (["loan_out", "loan_back", "my_debt", "for_other"].includes(op.type) && op.person_name) return op.person_name;
-  const m = op.merchant && !/^[\d\s.*#-]+$/.test(op.merchant) ? op.merchant : null; // «444» (номер QR-кассы) — не имя
-  return m || op.person_name || op.category_name || TYPE_VIEW[op.type]?.label || "Операция";
+  if (personFirst(op)) return op.person_name;
+  return realMerchant(op) || op.person_name || op.category_name || TYPE_VIEW[op.type]?.label || "Операция";
 }
 export function opSub(op, { time = true, date = false } = {}) {
   const parts = [];
   if (op.type === "expense" || op.type === "income") parts.push(op.category_name || "без категории");
   else parts.push(TYPE_VIEW[op.type]?.short || op.type);
-  if (op.person_name && op.merchant && (op.type === "expense" || op.type === "income")) parts.push(op.person_name);
+  if (personFirst(op)) { const m = realMerchant(op); if (m && m !== op.person_name) parts.push(m); }
+  else if (op.person_name && op.merchant && (op.type === "expense" || op.type === "income")) parts.push(op.person_name);
   parts.push(accShort(op.account_id) || op.account_name);
   if (date) parts.push(fmtDate(op.day));
   if (time && op.ts) parts.push(fmtTime(op.ts));
@@ -181,7 +208,7 @@ export function pickCategory({ kind = "expense", selected = null, title = "Ка�
   return new Promise(res => {
     let done = false;
     const groups = kind === "income" ? incomeGroups() : expenseGroups();
-    const s = openSheet({
+    const s = openSheet({ roOk: true,
       title, full: true,
       body: html`<div class="search">${ico("search", { size: 18 })}<input class="input" data-q placeholder="Найти категорию" autocomplete="off"></div>
         <div data-list>${groups.map(g => html`<div class="cat-group" data-g="${g.code}">
@@ -204,7 +231,7 @@ export function pickAccount({ selected = null, exclude = null, title = "Счёт
   return new Promise(res => {
     let done = false;
     const list = accounts().filter(a => a.id !== exclude);
-    const s = openSheet({
+    const s = openSheet({ roOk: true,
       title,
       body: html`<div class="card list flush sheet-list" style="background:transparent">${list.map(a => {
         const fee = amount ? feeFor({ account_id: a.id, amount: -Math.abs(amount), type, person_id: person }) : null;
@@ -276,7 +303,29 @@ export function newPersonSheet(name = "") {
 
 // ------------------------------------------------------------------ карточка операции
 const TYPES_EDIT = ["expense", "income", "found", "loan_out", "loan_back", "my_debt", "for_other", "transfer", "inflow", "saving"];
+/** Карточка операции в чужом бюджете (только просмотр, T2-3 = T3-1): те же сведения, без полей и кнопок записи. */
+function opViewSheet(op) {
+  const v = opView(op), m = money2(op);
+  const kv = (k, val) => (val === null || val === undefined || val === "" ? "" : row({ title: k, side: val, cls: "no-lead kv-row" }));
+  return openSheet({
+    title: op.is_fee ? "Комиссия 3%" : "Операция", full: true,
+    body: html`<div class="op-head">${catIco(op.category_code, op.group_code, { size: 56, emoji: v.emoji, color: v.color })}
+      <div class="op-head-main"><div class="op-head-title">${opTitle(op)}</div><div class="row-sub">${fmtDay(op.day)} · ${fmtTime(op.ts)} · ${({ manual: "вручную", import: "из выписки", bot: "из бота", template: "шаблон", migration: "перенос" })[op.source] || op.source}</div></div></div>
+      <div class="card op-view-sum">${amt(m.main, { cur: m.cur, color: op.type !== "transfer", cls: "lg" })}${m.second != null ? html`<div class="row-sub">${money(m.second, { cur: m.secondCur })}</div>` : ""}</div>
+      <div class="card list flush">
+        ${kv("Тип", TYPE_VIEW[op.type]?.label || op.type)}
+        ${op.type === "expense" || op.type === "income" ? kv("Категория", op.category_name || "без категории") : ""}
+        ${kv("Счёт", S.acc.get(op.account_id)?.name || op.account_name)}
+        ${kv("Человек", op.person_name)}
+        ${kv("Где / что", realMerchant(op) && realMerchant(op) !== op.person_name ? realMerchant(op) : null)}
+        ${kv("Комментарий", op.comment)}
+        ${op.one_off ? kv("Разовая трата", "да") : ""}
+        ${op.deleted_at ? kv("Удалена", fmtDate(op.deleted_at.slice(0, 10), { year: true })) : ""}
+      </div>`,
+  });
+}
 export function opSheet(op, { onChanged } = {}) {
+  if (readOnly()) return opViewSheet(op);
   // сумма — в валюте записи (orig_*, если записано в $ с сомового счёта); курс правится для $ (PATCH rate_e4)
   const ocur = op.orig_currency && op.orig_currency !== op.currency ? op.orig_currency : (op.currency || "KGS");
   const oamt = op.orig_currency && op.orig_currency !== op.currency ? op.orig_amount : op.amount;

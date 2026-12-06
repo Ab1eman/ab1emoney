@@ -18,7 +18,8 @@ from budget import personal
 from . import codes as C
 from .base import (DebtEventRef, ImportContext, ImportPlan, OpRef, Option, ParserInfo, PersonRef, PlannedLine,
                    Proposal, Question, RuleRef, StatementRow)
-from .common import is_anonymous, is_hidden_sender, is_person_like, norm_alias, principal, similar
+from .common import (ALWAYS_ASK_CATEGORY, envelope_name, is_anonymous, is_hidden_sender, is_person_like, norm_alias,
+                     principal, similar)
 from .timewindow import window_of
 
 MANUAL_SOURCES = ("manual", "bot", "template")
@@ -141,6 +142,12 @@ class _Planner:
             return None
         return self.alias_owner.get(norm_alias(counterparty))
 
+    def person_by_envelope(self, row: StatementRow) -> int | None:
+        """Подарок конвертом: имя — в середине описания («… / Арман Т. / …»). Человек привязывается только при
+        ТОЧНОМ совпадении с алиасом; по имени и первой букве фамилии не угадываем (решение мозга, T4-R3)."""
+        name = envelope_name(row.description) or envelope_name(row.counterparty)
+        return self.alias_owner.get(norm_alias(name)) if name else None
+
     def name(self, person_id: int) -> str:
         p = self.people.get(person_id)
         return p.display_name if p else f"человек №{person_id}"
@@ -188,6 +195,9 @@ class _Planner:
     def classify(self, row: StatementRow) -> _Item:
         acc = self.ctx.account
         alias = self.person_by_alias(row.counterparty)
+        if alias is None:
+            alias = self.person_by_envelope(row)
+        always_ask = row.amount < 0 and bool(ALWAYS_ASK_CATEGORY.search(f"{row.counterparty} {row.description}"))
         item = _Item(
             row=row,
             proposal=Proposal(type=None),
@@ -195,14 +205,18 @@ class _Planner:
             person_like=alias is not None or is_person_like(row.counterparty, row.description, acc.format),
             alias_person=alias,
         )
-        rule = next((r for r in self.rules if rule_matches(
+        rule = None if always_ask else next((r for r in self.rules if rule_matches(
             r, counterparty=row.counterparty, description=row.description, amount=row.amount,
             account_id=acc.id, ts=row.ts)), None)
         if (rule is None or rule.priority >= CLASSIFY_FROM) and self.own_mirror(row):
             item.proposal = Proposal(type="transfer", comment="перевод из своего Мбанка")
             item.confident = True
             return item
-        if rule is not None and (rule.set_type or rule.set_category_id):
+        if always_ask:      # MTravel и т. п.: категорию не подставляем никогда — спросим (решение владельца)
+            item.proposal = Proposal(type="expense", person_id=alias)
+            item.default_kind = "ask_category"
+            self.set_category(item, C.UNSORTED)
+        elif rule is not None and (rule.set_type or rule.set_category_id):
             self.apply_rule(item, rule)
         else:
             self.apply_default(item)
@@ -211,7 +225,20 @@ class _Planner:
                 item.proposal.rule_id = rule.id
                 item.proposal.person_id = rule.set_person_id or item.proposal.person_id
                 item.proposal.comment = rule.set_comment or item.proposal.comment
+        self.name_the_envelope(item)
         return item
+
+    def name_the_envelope(self, item: _Item) -> None:
+        """Подарок конвертом: имя из описания — в комментарий (людей не заводим и не угадываем), T4-R3."""
+        row = item.row
+        name = envelope_name(row.description) or envelope_name(row.counterparty)
+        if not name or item.proposal.type not in ("expense", "inflow") or item.proposal.person_id is not None:
+            return
+        if item.proposal.type == "inflow":
+            item.proposal.comment = ("подарок (перевод с денежным конвертом)" if item.anon
+                                     else f"подарок от {name} (перевод с денежным конвертом)")
+        else:
+            item.proposal.comment = f"подарок на день рождения: {name} (перевод с денежным конвертом)"
 
     def apply_rule(self, item: _Item, rule: RuleRef) -> None:
         code = self.code_by_id.get(rule.set_category_id) if rule.set_category_id else None
@@ -547,6 +574,11 @@ class _Planner:
                         f"Сейчас должен {_money(person.owed_to_me)}.")
                 item.question = Question("debt_match", text, [
                     Option(f"person:{person.id}", "Да, возврат долга"), Option("new", "Нет, оставить поступлением")])
+        elif item.default_kind == "ask_category":
+            options = self.category_options([C.TRAVEL, C.PARTNER_OTHER, C.SHOP_OTHER, C.OTHER])
+            item.question = Question(
+                "category", f"{head} «{r.counterparty}» — в какую категорию записать? Такие траты бывают разными: "
+                            f"поездка, билеты для близкого человека, покупка.", options + [Option("new", "Разберу потом")])
         elif item.default_kind == "unsorted":
             options = self.category_options([C.TREATS, C.PARENTS, C.SHOP_OTHER, C.OTHER])
             if p.person_id is not None:

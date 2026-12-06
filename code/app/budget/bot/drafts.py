@@ -34,6 +34,11 @@ def get(conn: sqlite3.Connection, draft_id: int) -> dict | None:
     return _load(row) if row else None
 
 
+def when(draft: dict) -> str:
+    """Время записи: сказанное в тексте («вчера», «05.12») или момент, когда написали (T5-2)."""
+    return draft["parsed"].get("ts") or draft["created_at"]
+
+
 def is_stale(draft: dict) -> bool:
     return timeutil.now() - datetime.fromisoformat(draft["created_at"]) > TTL
 
@@ -61,7 +66,12 @@ def create_from_text(conn: sqlite3.Connection, chat_id: int, text: str) -> tuple
     result = quickparse.parse(conn, text)
     ids = []
     now = timeutil.now_ts()
+    remembered = _remembered_credit_fee(conn)
     for parsed in result["drafts"]:
+        parsed["credit_fee"] = remembered.get(fee_class(parsed))    # последний выбор; None — как решит ядро
+        _refresh_fee(conn, parsed)
+        if not parsed["fee_possible"]:
+            parsed["credit_fee"] = None            # у этой записи комиссии не бывает — выбор не при чём
         ids.append(common.insert(conn, "bot_drafts", {
             "chat_id": chat_id, "message_id": None, "text": parsed["text"],
             "parsed": json.dumps(parsed, ensure_ascii=False), "status": "pending", "operation_id": None,
@@ -87,12 +97,14 @@ def pending(conn: sqlite3.Connection, draft_id: int, chat_id: int) -> dict:
 def missing(parsed: dict) -> list[str]:
     """Что мешает записать. Порядок — в каком порядке спрашивать."""
     kind, out = parsed["type"], []
+    if "bad_date" in parsed["missing"]:        # «31.02» — не записываем молча с датой «сейчас»
+        out.append("bad_date")
     if parsed["amount"] is None:
         out.append("amount")
     if "type" in parsed["missing"]:
         out.append("type")
     if (kind in NEEDS_PERSON and not parsed["person_id"]) or \
-            (parsed["person_candidates"] and not parsed["person_id"]):
+            ((parsed["person_candidates"] or parsed.get("new_person")) and not parsed["person_id"]):
         out.append("person_id")
     if not parsed["account_id"]:
         out.append("account_id")
@@ -106,15 +118,37 @@ def _account(conn: sqlite3.Connection, account_id: int | None) -> dict | None:
     return common.row(conn, "SELECT * FROM accounts WHERE id=?", (account_id,)) if account_id else None
 
 
+CREDIT_FEE_KEY = "bot_credit_fee"      # последний выбор «кредитные средства» (True/False), п. 18 CLAUDE.md
+
+
 def _refresh_fee(conn: sqlite3.Connection, parsed: dict) -> None:
+    """fee — комиссия, которая будет списана; fee_possible — бывает ли тут комиссия вообще (кнопка-переключатель);
+    credit_fee — выбор владельца: None — как решит ядро, True/False — явно (T5-5)."""
     account = _account(conn, parsed["account_id"])
-    fee = None
+    auto = 0
     if account and parsed["amount"] is not None:
         cat = categories.cat_by_id(conn, parsed["category_id"]) if parsed["category_id"] else None
         person = parsed["person_id"] or (parsed["person_candidates"] or [None])[0]
-        fee = operations.auto_fee(account, parsed["type"], parsed["amount"], person,
-                                  cat["code"] if cat else None) or None
-    parsed["fee"] = fee
+        auto = operations.auto_fee(account, parsed["type"], parsed["amount"], person, cat["code"] if cat else None)
+    parsed["fee_possible"] = bool(auto)
+    parsed["fee"] = None if parsed.get("credit_fee") is False else (auto or None)
+
+
+def fee_class(parsed: dict) -> str:
+    """Выбор запоминается отдельно для своих денег (перевод, «Отложил») и для людей (займ, за другого)."""
+    return "own" if parsed["type"] in operations.LEG_TYPES else "people"
+
+
+def remember_credit_fee(conn: sqlite3.Connection, parsed: dict, value: bool) -> None:
+    saved = _remembered_credit_fee(conn)
+    saved[fee_class(parsed)] = value
+    settings.put(conn, CREDIT_FEE_KEY, saved)
+
+
+def _remembered_credit_fee(conn: sqlite3.Connection) -> dict:
+    raw = common.scalar(conn, "SELECT value FROM settings WHERE key=?", (CREDIT_FEE_KEY,))
+    value = json.loads(raw) if raw else {}
+    return value if isinstance(value, dict) else {}
 
 
 def account_choices(conn: sqlite3.Connection, parsed: dict) -> list[dict]:
@@ -193,6 +227,22 @@ def edit(conn: sqlite3.Connection, draft: dict, action: str, value: str) -> dict
         if not person:
             raise DraftError("Нет такого человека.")
         parsed["person_id"] = person["id"]
+    elif action == "newp":
+        name = (parsed.get("new_person") or "").strip()
+        if not name:
+            if parsed.get("person_id"):
+                return draft                       # повторное нажатие: человек уже заведён
+            raise DraftError("Не вижу имени нового человека.")
+        created, _ = people.create(conn, {"client_id": f"bot:newperson:{draft['id']}", "display_name": name,
+                                          "relation": "friend", "aliases": []}, ACTOR)
+        parsed["person_id"], parsed["new_person"] = created["id"], None
+        parsed["person_candidates"] = []
+    elif action == "fee":
+        _refresh_fee(conn, parsed)
+        if not parsed["fee_possible"]:
+            raise DraftError("На этом счёте комиссии нет.")
+        parsed["credit_fee"] = value == "1"
+        remember_credit_fee(conn, parsed, parsed["credit_fee"])
     elif action == "typ":
         if value not in ("lb", "md") or parsed["amount"] is None:
             raise DraftError("Так нельзя.")
@@ -214,7 +264,13 @@ def cancel(conn: sqlite3.Connection, draft: dict) -> None:
 
 
 # ------------------------------------------------------------------ запись
-def savings_account(conn: sqlite3.Connection) -> dict | None:
+def savings_account(conn: sqlite3.Connection, parsed: dict | None = None) -> dict | None:
+    """Куда откладываем: счёт, который назвал разбор текста (`counter_account_id`), иначе первый накопительный."""
+    named = (parsed or {}).get("counter_account_id")
+    if named:
+        found = common.row(conn, "SELECT * FROM accounts WHERE id=? AND is_archived=0", (named,))
+        if found:
+            return found
     marks = ",".join("?" * len(operations.SAVINGS_KINDS))
     return common.row(conn, f"SELECT * FROM accounts WHERE is_archived=0 AND kind IN ({marks}) "  # noqa: S608
                             f"ORDER BY sort, id LIMIT 1", operations.SAVINGS_KINDS)
@@ -242,18 +298,20 @@ def confirm(conn: sqlite3.Connection, draft: dict) -> dict:
     parsed = draft["parsed"]
     if missing(parsed):
         raise DraftError("Сначала заполни недостающее.")
-    data = {"client_id": client_id(draft), "ts": draft["created_at"], "account_id": parsed["account_id"],
+    data = {"client_id": client_id(draft), "ts": when(draft), "account_id": parsed["account_id"],
             "amount": parsed["amount"], "currency": parsed["currency"], "type": parsed["type"],
             "category_id": parsed["category_id"],
             "person_id": parsed["person_id"], "merchant": parsed["merchant"], "comment": parsed["comment"],
             "one_off": False, "fee": None, "fee_to_debt": None, "counter_account_id": None,
             "counter_amount": None, "source": "bot"}
+    if parsed.get("fee_possible") and parsed.get("credit_fee") is not None:
+        data["credit_fee"] = parsed["credit_fee"]      # явный выбор «кредитные средства +3%»
     if parsed["type"] == "saving":
-        source, target = _account(conn, parsed["account_id"]), savings_account(conn)
+        source, target = _account(conn, parsed["account_id"]), savings_account(conn, parsed)
         if not target:
             raise DraftError("Нет накопительного счёта — заведи его в приложении.")
         data["counter_account_id"] = target["id"]
-        data["counter_amount"] = savings_amount(conn, parsed, source, target, draft["created_at"][:10])
+        data["counter_amount"] = savings_amount(conn, parsed, source, target, when(draft)[:10])
     result, _ = operations.create(conn, data, ACTOR)
     _set(conn, draft["id"], status="confirmed", operation_id=result["operation"]["id"])
     return result

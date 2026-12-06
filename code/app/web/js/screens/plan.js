@@ -3,7 +3,7 @@ import { html, raw, render, ico, amt, row, badge, chip, toggle, bar, on, $, empt
 import { money, fmtNum, fmtDate, fmtWindow, fmtMonth, parseAmount, toInput, todayStr, thisMonth, addMonths, MONTHS_GEN, WD, uuid } from "../format.js";
 import { S, entityPatch, entityCreate, entityLocal, entityValue, newEntities, applyEntity, accounts, accShort, onChange, catByCode } from "../store.js";
 import { apiGet, apiSend } from "../api.js";
-import { topbar, pickAccount, pickCategory } from "./common.js";
+import { topbar, pickAccount, pickCategory, monthFrom } from "./common.js";
 import { obligationSheet, incomeSheet, receiveSheet, purchaseSheet, incomePlanSheet, KIND_LABEL } from "./planforms.js";
 import { catEmoji, groupColor } from "../cats.js";
 import { glyph } from "../icons.js";
@@ -52,12 +52,12 @@ export async function mount(el, params, ctx) {
       ${monthly.length ? html`<div class="card list">${monthly.map(o => obRow(o))}</div>` : html`<div class="card">${empty({ emoji: "🗓️", title: "Обязательных нет", text: "Добавь подписку или платёж — попадёт в «На руках»." })}</div>`}
       ${other.length ? html`<div class="sec-title"><span>Годовые и разовые</span></div><div class="card list">${other.map(obRow)}</div>` : ""}
       <div class="sec-title"><span>Доходы · ${fmtMonth(month).split(" ")[0].toLowerCase()}</span><button class="link-btn" data-act="add-inc">+ добавить</button></div>
-      <div class="card list">${inc.map(i => row({
+      ${inc.length ? html`<div class="card list">${inc.map(i => row({
         lead: catIco(sourceCat(i.source), null, { size: 40 }), title: i.title,
         sub: html`${fmtWindow(i.window_from, i.window_to)}${i.account_id ? ` · ${accShort(i.account_id)}` : ""}${i.note ? ` · ${i.note}` : ""}`,
         side: html`${amt(i.amount, { cur: i.currency })}${i.status === "received" ? html`<div class="row-sub pos">пришло ✓</div>` : html`<button class="btn btn-sm btn-pos" data-act="recv" data-id="${i.id}">Пришло</button>`}`,
         act: "inc", attrs: `data-id="${i.id}"`,
-      }))}</div>
+      }))}</div>` : html`<div class="card">${empty({ emoji: "💸", title: "Доходов не ждём", text: "Добавь зарплату или выплату — появится в «На руках»." })}</div>`}
       <div class="sec-title"><span>Постоянные доходы</span><button class="link-btn" data-act="add-plan">+ добавить</button></div>
       ${plans.length ? html`<div class="card list">${plans.map(pl => row({
         lead: catIco(sourceCat(pl.source), null, { size: 40 }), title: pl.title,
@@ -106,7 +106,7 @@ function sourceCat(src) { const code = !src ? "" : src.includes(".") ? src : `in
 const CAL_COLORS = { income: "var(--pos)", obligation: "var(--neg)", promise: "var(--accent)", purchase: "var(--warn)", limit: "var(--warn)" };
 const CAL_EMOJI = { income: "coins", obligation: "repeat", promise: "handCoins", purchase: "bag" };
 export async function mountCalendar(el, params, ctx) {
-  let month = params.month || thisMonth();
+  let month = monthFrom(params, thisMonth(), { max: addMonths(thisMonth(), 24) }); // T6-R5
   let data = null, err = null, sel = null;
   async function load() {
     data = null; err = null; draw();

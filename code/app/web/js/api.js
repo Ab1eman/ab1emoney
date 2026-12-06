@@ -38,6 +38,9 @@ const MESSAGES = {
   file_too_large: "Файл слишком большой", rate_unavailable: "Курс НБКР недоступен",
   not_implemented: "Будет в следующей версии", internal: "Ошибка сервера",
 };
+// Временные отказы сервера (выкатка, перезапуск, Cloudflare без ядра, перегрузка): запись не «отклонена», а ждёт и
+// повторяется сама с растущей паузой, сколько угодно раз (T6-3). Остальные 5xx — до 3 попыток, потом «Сервер не принял».
+const TRANSIENT = new Set([408, 425, 429, 502, 503, 504, 520, 521, 522, 523, 524, 530]);
 export class ApiError extends Error {
   constructor(status, err = {}) {
     super(err.message || MESSAGES[err.code] || `Ошибка ${status}`);
@@ -126,20 +129,32 @@ function headers(extra = {}, json = true) {
   if (bid) h["X-Budget-Id"] = bid; else delete h["X-Budget-Id"];
   return h;
 }
-async function net(method, url, { body, hdr = {}, form = null } = {}) {
+// Таймаут запроса (T6-9): «повисший» запрос (полумёртвый туннель, смена Wi-Fi ↔ 4G) раньше держал очередь вечно.
+// Теперь через NET_TIMEOUT_MS он обрывается как «нет связи» и уходит в повтор с тем же ключом (сервер узнает повтор).
+export const NET_TIMEOUT_MS = 20000;
+const UPLOAD_TIMEOUT_MS = 180000;
+async function net(method, url, { body, hdr = {}, form = null, timeout } = {}) {
   let r;
+  const ms = timeout ?? (form ? UPLOAD_TIMEOUT_MS : NET_TIMEOUT_MS);
+  const ctl = typeof AbortController === "function" ? new AbortController() : null;
+  let timedOut = false;
+  const tmr = ctl ? setTimeout(() => { timedOut = true; ctl.abort(); }, ms) : null;
   try {
     r = await fetch(url, {
       method, credentials: "same-origin", cache: "no-store",
       headers: headers(hdr, !form && body !== undefined),
       body: form || (body !== undefined ? JSON.stringify(body) : undefined),
+      signal: ctl?.signal,
     });
   } catch {
-    throw new ApiError(0, { code: "network" });
+    clearTimeout(tmr);
+    throw timedOut ? new ApiError(0, { code: "timeout", message: `Сервер не ответил за ${Math.round(ms / 1000)} с` }) : new ApiError(0, { code: "network" });
   }
   const ct = r.headers.get("content-type") || "";
   let data = null;
-  if (r.status !== 204) data = ct.includes("json") ? await r.json().catch(() => null) : null;
+  try {
+    if (r.status !== 204) data = ct.includes("json") ? await r.json().catch(() => null) : null;
+  } finally { clearTimeout(tmr); }
   if (!r.ok) { const e = new ApiError(r.status, data?.error || {}); checkAccessLost(e, "X-Budget-Id" in hdr ? hdr["X-Budget-Id"] : budgetId); throw e; }
   // чужой бюджет (просмотр): сервер просит не хранить ответ на устройстве (контракт §3.6)
   return { status: r.status, data, replay: r.headers.get("Idempotent-Replay") === "true", noCache: r.headers.get("X-Budget-Cache") === "no" };
@@ -164,10 +179,13 @@ const listeners = new Set();
 export function onStatus(fn) { listeners.add(fn); return () => listeners.delete(fn); }
 async function emit() {
   const items = await qAll().catch(() => []);
+  // сервер недоступен/не отвечает, а записи ждут (T6-3, T6-9): экран может сказать это словами, а не только «не отправлено»
+  const tr = items.find(i => i.state === "pending" && i.tries > 0 && (i.last_status === 0 || TRANSIENT.has(i.last_status)) && i.last_code !== "network");
   const st = {
     online, stale: lastServeStale, mock: isMock(),
     pending: items.filter(i => i.state === "pending").length,
     failed: items.filter(i => i.state !== "pending").length, items,
+    trouble: tr ? { status: tr.last_status, message: tr.last_error, next_at: tr.next_at || 0 } : null,
   };
   listeners.forEach(f => f(st));
 }
@@ -195,7 +213,7 @@ export async function apiGet(path, query = {}, { fresh = false, ttl = 60000 } = 
     return data;
   } catch (e) {
     if (e.status && e.status < 500) throw e;
-    if (e.status === 0 && !isMock()) setOnline(false);
+    if (e.status === 0 && e.code === "network" && !isMock()) setOnline(false); // таймаут — сеть есть, сервер медленный
     const c = await idb("cache", "readonly", s => s.get((isMock() ? "mock:" : "") + k)).catch(() => null);
     if (c) { lastServeStale = true; emit(); return c.data; }
     throw e;
@@ -275,14 +293,9 @@ const sentHandlers = new Set(), failHandlers = new Set();
 export function onSent(fn) { sentHandlers.add(fn); return () => sentHandlers.delete(fn); }
 export function onFailed(fn) { failHandlers.add(fn); return () => failHandlers.delete(fn); }
 
-/** Запись через очередь. Возвращает {key, done}: key — ключ идемпотентности, done — промис ответа сервера. */
-/** Подпись тела без ключей — чтобы узнать дубль от двойного нажатия. */
-function sig(method, path, body) {
-  const b = body && typeof body === "object" ? { ...body } : body;
-  if (b && typeof b === "object") { delete b.client_id; delete b.ts; }
-  return `${method} ${path} ${JSON.stringify(b)}`;
-}
-const DUP_MS = 4000;
+// Склейки «одинаковых записей за 4 с» больше нет (T6-1, решение 2026-12-06): два «Автобус 17» подряд — две поездки.
+// От двойного нажатия защищает сам экран (одно нажатие = один client_id), а очередь — от повторной постановки того же
+// ключа: запись с ключом, который уже ждёт в очереди, второй раз не ставится.
 // ------------------------------------------------------------------ временные id (id < 0) → настоящие
 // Новый человек/счёт/категория, созданные прямо в форме, получают на клиенте временный отрицательный id. Запись, которая
 // на него ссылается («Дал в долг» новому человеку), уходит в очередь с этим id. Когда ядро создало сущность, запоминаем
@@ -299,6 +312,9 @@ export function rememberId(tmp, real, bid = budgetId) {
   try { localStorage.setItem(IDMAP, JSON.stringify(m)); } catch {}
 }
 const REF_WHAT = { person_id: "человека", account_id: "счёт", counter_account_id: "счёт", to_account_id: "счёт", category_id: "категорию" };
+const REF_COLL = { people: "person_id", accounts: "account_id", categories: "category_id", operations: "operation_id" };
+/** Временные id, которые создаёт запись очереди: сущность (temp) и операции (temps: основная, комиссия, вторая нога). */
+const tempsOf = it => [it.temp, ...(it.temps ? Object.values(it.temps) : [])].filter(v => Number.isInteger(v) && v < 0);
 function remapIds(x, bid, map, found) {
   if (Array.isArray(x)) return x.map(v => remapIds(v, bid, map, found));
   if (!x || typeof x !== "object") return x;
@@ -315,16 +331,28 @@ function remapIds(x, bid, map, found) {
 export function resolveRefs(it) {
   const map = readIdMap(), bid = it.budget || "", found = [];
   const body = remapIds(it.body, bid, map, found);
-  // только справочники, которые можно создать на месте (людей/счета/категории); id у записей (operations/-5) не трогаем
-  const path = String(it.path).replace(/(^|\/)(people|accounts|categories)\/(-\d+)(?=\/|\?|$)/g, (m, pre, coll, n) => {
+  // справочники, которые можно создать на месте (люди/счета/категории), и записи, созданные офлайн (operations/-5):
+  // карточка, открытая до отправки, правит/удаляет по временному id — после отправки он станет настоящим (T1-14)
+  const path = String(it.path).replace(/(^|\/)(people|accounts|categories|operations)\/(-\d+)(?=\/|\?|$)/g, (m, pre, coll, n) => {
     const r = map[`${bid}:${n}`];
     if (r != null) return `${pre}${coll}/${r}`;
-    found.push({ field: coll === "people" ? "person_id" : coll === "accounts" ? "account_id" : "category_id", tmp: Number(n) });
+    found.push({ field: REF_COLL[coll], tmp: Number(n) });
     return m;
   });
   const changed = JSON.stringify(body) !== JSON.stringify(it.body) || path !== it.path;
   if (changed) { it.body = body; it.path = path; }
   return { changed, unresolved: found };
+}
+/** Операция создана: временные id её строк (основная, комиссия, вторая нога перевода) → настоящие (OperationCreated). */
+function rememberOps(temps, data, bid) {
+  const main = data?.operation || (Number.isInteger(data?.id) ? data : null);
+  if (!main) return;
+  const extra = Array.isArray(data?.extra) ? data.extra : [];
+  if (temps.op != null) rememberId(temps.op, main.id, bid);
+  const fee = extra.find(o => o?.is_fee) || (main.fee_operation_id ? { id: main.fee_operation_id } : null);
+  if (temps.fee != null && fee) rememberId(temps.fee, fee.id, bid);
+  const leg = extra.find(o => o && !o.is_fee && o.id !== main.id);
+  if (temps.to != null && leg) rememberId(temps.to, leg.id, bid);
 }
 /** Какие временные id ещё висят в записи (без изменений в очереди). */
 export function tempRefs(it) { return resolveRefs({ ...it }).unresolved; }
@@ -336,21 +364,21 @@ export async function patchItem(key, mutate) {
 }
 const ENT_WHAT = { person: "человек", account: "счёт", category: "категория", template: "шаблон", obligation: "обязательный платёж" };
 
-export async function apiSend(method, path, body, { idempotencyKey, label = "", temp } = {}) {
+/** Запись через очередь. Возвращает {key, done}: key — ключ идемпотентности, done — промис ответа сервера.
+ *  temp — временный id сущности, которую создаёт запись; temps — временные id операций ({op, fee, to}). */
+export async function apiSend(method, path, body, { idempotencyKey, label = "", temp, temps } = {}) {
   guardWrite(path);
   const key = idempotencyKey || body?.client_id || uuid();
-  // двойное нажатие: то же действие с тем же телом за 4 с, ещё не отправленное, — второй раз не ставим
-  const s = sig(method, path, body);
-  const twin = (await qAll()).find(i => i.state === "pending" && i.key !== key && sig(i.method, i.path, i.body) === s && Date.now() - Date.parse(i.created_at) < DUP_MS);
+  // тот же ключ уже ждёт в очереди (повторная постановка того же нажатия) — второй раз не ставим, ждём ответ первой
+  const twin = (await qAll()).find(i => i.key === key);
   if (twin) {
-    dupHandlers.forEach(f => f(key, twin.key));
-    const w = waiters.get(twin.key);
-    const done = new Promise((res, rej) => { if (w) waiters.set(twin.key, { res: r => { w.res(r); res(r); }, rej: e => { w.rej(e); rej(e); } }); });
+    const w = waiters.get(key);
+    const done = new Promise((res, rej) => { if (w) waiters.set(key, { res: r => { w.res(r); res(r); }, rej: e => { w.rej(e); rej(e); } }); });
     done.catch(() => {});
-    return { key: twin.key, done, duplicate: true };
+    return { key, done, duplicate: true };
   }
   const it = {
-    key, method, path, body: body ?? null, label, idem: !body?.client_id, budget: budgetId || undefined, temp: temp ?? undefined,
+    key, method, path, body: body ?? null, label, idem: !body?.client_id, budget: budgetId || undefined, temp: temp ?? undefined, temps: temps ?? undefined,
     created_at: new Date().toISOString(), seq: Date.now() * 1000 + (seq++ % 1000), tries: 0, state: "pending",
   };
   await qPut(it);
@@ -371,8 +399,21 @@ export async function dequeue(key) {
   waiters.get(key)?.rej(new ApiError(0, { code: "cancelled", message: "Отменено" }));
   waiters.delete(key);
   dropHandlers.forEach(f => f(key));
+  // правки/удаление этой же неотправленной операции (operations/-N) теперь не к чему применять — убираем и их
+  const tmps = tempsOf(it);
+  if (tmps.length) {
+    for (const x of items) {
+      if (x.key === key || x.key === flushingKey || (x.budget || "") !== (it.budget || "")) continue;
+      const refs = [...String(x.path).matchAll(/(?:^|\/)operations\/(-\d+)(?=\/|\?|$)/g)].map(m => Number(m[1]));
+      if (refs.some(r => tmps.includes(r))) {
+        await qDel(x.key);
+        waiters.get(x.key)?.rej(new ApiError(0, { code: "cancelled", message: "Отменено" })); waiters.delete(x.key);
+        dropHandlers.forEach(f => f(x.key));
+      }
+    }
+  }
   emit();
-  return true;
+  return it;
 }
 export async function retryItem(key) {
   const items = await qAll();
@@ -389,6 +430,7 @@ export async function editItem(key, body) {
   await qPut(it); emit(); flushQueue({ force: true });
 }
 const dupHandlers = new Set(), dropHandlers = new Set();
+/** Оставлено для совместимости: склейки по времени больше нет, событие не приходит. */
 export function onDuplicate(fn) { dupHandlers.add(fn); }
 export function onDropped(fn) { dropHandlers.add(fn); }
 
@@ -409,24 +451,22 @@ export function reasonText(err) {
   return err.message || MESSAGES[err.code] || `ошибка ${err.status}`;
 }
 
-/** Самопочинка очереди при запуске: склеить дубли от двойных нажатий, вечные повторы 5xx — в «отклонено». */
+/** Самопочинка очереди при запуске: вечные повторы 500 — в «отклонено»; временные отказы (502/503/504) — снова в отправку.
+ *  Одинаковые записи больше не склеиваются (T6-1): у каждой свой ключ, это разные покупки. */
 export async function healQueue() {
   const items = (await qAll()).sort((a, b) => a.seq - b.seq);
   let merged = 0, rejected = 0, revived = 0;
-  const seen = [];
   for (const it of items) {
-    const s = sig(it.method, it.path, it.body);
-    const t = Date.parse(it.created_at);
-    if (it.state === "pending" && seen.some(x => x.s === s && Math.abs(x.t - t) < DUP_MS * 2.5)) {
-      await qDel(it.key); merged++; dropHandlers.forEach(f => f(it.key)); continue;
+    // отклонённые прошлой версией как «Сервер не смог сохранить (ошибка 502/503/504)» — это был временный отказ: в отправку
+    if (it.state === "error" && TRANSIENT.has(it.error?.status) && !it.error?.details) {
+      it.state = "pending"; it.error = null; it.tries = 0; it.next_at = 0; await qPut(it); revived++; continue;
     }
-    seen.push({ s, t });
     // старые «конфликты версий» (экран слал устаревшую version) — снова в отправку: при 409 очередь сама возьмёт
     // актуальную версию из details.current; ядро к тому же больше не считает конфликтом уже применённое
     if (it.state === "conflict" || (it.state === "error" && it.error?.code === "version_conflict")) {
       it.state = "pending"; it.error = null; it.tries = 0; it.next_at = 0; it.rebases = 0; await qPut(it); revived++; continue;
     }
-    if (it.state === "pending" && (it.last_status >= 500 || /5\d\d|Ошибка сервера|не реализовано|Будет в следующей/i.test(it.last_error || "")) && it.tries >= 3) {
+    if (it.state === "pending" && !TRANSIENT.has(it.last_status) && it.last_status !== 0 && (it.last_status >= 500 || /ошибка 50[01]|Ошибка сервера|не реализовано|Будет в следующей/i.test(it.last_error || "")) && it.tries >= 3) {
       it.state = "error";
       it.error = { status: it.last_status || 500, code: it.last_status === 501 ? "not_implemented" : "internal", message: it.last_status === 501 ? "Сервер пока не умеет это сохранять" : "Сервер не смог сохранить" };
       await qPut(it); rejected++;
@@ -453,7 +493,7 @@ export async function flushQueue({ force = false } = {}) {
       for (const it of items) {
         if (it.state !== "pending") continue;
         // пауза повтора; сеть вернулась или «Отправить сейчас» — не ждём
-        if (!f && it.next_at && it.next_at > Date.now()) { schedule(it.next_at); if (it.last_status === 0 || it.last_status === undefined) break; continue; }
+        if (!f && it.next_at && it.next_at > Date.now()) { schedule(it.next_at); if (offlineErr(it)) break; continue; }
         flushingKey = it.key;
         try {
           if (!isMock()) {
@@ -463,8 +503,14 @@ export async function flushQueue({ force = false } = {}) {
             if (unresolved.length) {
               const tmps = unresolved.map(u => u.tmp);
               const all = await qAll();
-              if (all.some(x => x.key !== it.key && x.state === "pending" && tmps.includes(x.temp) && (x.budget || "") === (it.budget || ""))) { flushingKey = null; continue; }
-              const what = REF_WHAT[unresolved[0].field] || "запись";
+              const creator = all.find(x => x.key !== it.key && tempsOf(x).some(t => tmps.includes(t)) && (x.budget || "") === (it.budget || ""));
+              // сущность/операция ещё ждёт отправки — эта запись идёт после неё; операцию, которую сервер пока не принял
+              // (её разбирают в «Не отправлено»), правка тоже ждёт: применится, когда она сохранится
+              if (creator && (creator.state === "pending" || unresolved.every(u => u.field === "operation_id"))) { flushingKey = null; continue; }
+              if (unresolved.every(u => u.field === "operation_id")) {
+                throw new ApiError(422, { code: "unknown_ref", message: "Эта запись ещё не сохранилась на сервере, поэтому изменение применить не к чему. Удалите его здесь и поправьте запись в ленте." });
+              }
+              const what = REF_WHAT[unresolved.find(u => u.field !== "operation_id")?.field] || "запись";
               throw new ApiError(422, { code: "unknown_ref", message: `Не нашёл на сервере ${what}, которого вы только что добавили: он не сохранился. Нажмите «Изменить» и выберите ${what === "человека" ? "человека" : what === "счёт" ? "счёт" : "категорию"} заново, либо удалите запись.` });
             }
           }
@@ -487,21 +533,32 @@ export async function flushQueue({ force = false } = {}) {
             }
           }
           await qDel(it.key);
-          if (!isMock()) { setOnline(true); if (it.temp != null && Number.isInteger(resp?.data?.id)) rememberId(it.temp, resp.data.id, it.budget); }
+          if (!isMock()) {
+            setOnline(true);
+            if (it.temp != null && Number.isInteger(resp?.data?.id)) rememberId(it.temp, resp.data.id, it.budget);
+            if (it.temps) rememberOps(it.temps, resp?.data, it.budget);
+          }
           waiters.get(it.key)?.res(resp); waiters.delete(it.key);
           sentAny = true;
           sentHandlers.forEach(f => f(it, resp));
         } catch (e) {
-          // нет сети — ждём и не идём дальше (по порядку); 5xx — повторяем до 3 раз, но НЕ держим остальных;
-          // 501 «не реализовано» — сразу отклонено (раньше такая запись висела вечно и блокировала очередь)
-          const retryable = e.status === 0 || (e.status >= 500 && e.status !== 501 && it.tries < 2);
+          // нет сети, запрос повис (таймаут) или сервер временно недоступен (502/503/504, выкатка) — запись НЕ отклоняется:
+          // повтор с растущей паузой (2, 4, 8 … до 60 с) сколько угодно раз (T6-3, T6-9). Без сети очередь ждёт по порядку;
+          // при таймауте/502 остальных не держим (одна «вечная» 502 не должна остановить всё; зависимые записи ждут
+          // свою по временным id). Прочие 5xx (ошибка в самом ядре) — до 3 попыток; 501 «не реализовано» — сразу отклонено
+          const waitAll = e.status === 0 || TRANSIENT.has(e.status);
+          const retryable = waitAll || (e.status >= 500 && e.status !== 501 && it.tries < 2);
           if (retryable) {
             it.tries += 1;
-            it.next_at = Date.now() + Math.min(300000, 2000 * 2 ** (it.tries - 1));
-            it.last_error = e.message; it.last_status = e.status;
+            it.next_at = Date.now() + Math.min(waitAll ? 60000 : 300000, 2000 * 2 ** Math.min(it.tries - 1, 10));
+            it.last_status = e.status; it.last_code = e.code;
+            it.last_error = e.code === "network" ? "нет связи — отправлю, когда появится сеть"
+              : e.code === "timeout" ? `${e.message.toLowerCase()} — повторю сам`
+              : TRANSIENT.has(e.status) ? `сервер временно недоступен (ошибка ${e.status}) — повторю сам`
+              : e.message;
             await qPut(it);
             schedule(it.next_at);
-            if (e.status === 0) { setOnline(false); break; }
+            if (e.code === "network") { setOnline(false); break; }
             continue;
           }
           // ссылка на несуществующую сущность — по-человечески, а не общее «Не найдено»
@@ -524,9 +581,15 @@ export async function flushQueue({ force = false } = {}) {
     if (sentAny && !isMock()) qAll().then(left => { if (!left.some(i => i.state === "pending")) window.dispatchEvent(new CustomEvent("budget:queue-empty")); }).catch(() => {});
   }
 }
+/** Запись ждёт сети (а не ответа сервера): за ней очередь стоит по порядку. */
+const offlineErr = it => it.last_code === "network" || (it.last_status === 0 && !it.last_code) || it.last_status === undefined;
+let retryAt = 0;
+/** Следующая попытка — к самому раннему сроку из ждущих (раньше последний вызов переставлял таймер на свой, более поздний). */
 function schedule(at) {
+  if (retryTimer && retryAt > Date.now() && retryAt <= at) return;
   clearTimeout(retryTimer);
-  retryTimer = setTimeout(flushQueue, Math.max(500, at - Date.now()));
+  retryAt = at;
+  retryTimer = setTimeout(() => { retryTimer = null; retryAt = 0; flushQueue(); }, Math.max(500, at - Date.now()));
 }
 setInterval(() => { if (navigator.onLine) flushQueue(); }, 30000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) flushQueue(); });
@@ -575,7 +638,10 @@ export async function apiDirect(method, path, body) {
     if (r !== undefined) { invalidate(path.split("/")[0]); invalidate("me"); invalidate("access"); return r; }
     throw new ApiError(501, { code: "not_implemented", message: "На моках недоступно — нужно ядро" });
   }
-  const r = await net(method, `api/v1/${path}`, { body });
+  // запись, созданная офлайн и уже отправленная, могла остаться на экране со временным id (operations/-N) — подставим настоящий
+  const ref = { path, body, budget: budgetId || "" };
+  resolveRefs(ref);
+  const r = await net(method, `api/v1/${ref.path}`, { body: ref.body });
   invalidate(path.split("/")[0]);
   return r.data;
 }

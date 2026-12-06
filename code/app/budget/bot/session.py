@@ -102,8 +102,8 @@ class Context:
     async def accept(self, message: Message):
         """/start inv_… и /start setup_… → (пользователь, созданный бюджет | None); None — лимит попыток."""
         sender = message.from_user
-        if not self.attempts.allow(sender.id):
-            return None
+        # лимит неверных попыток считает само ядро (10 в час на личность): при превышении оно отвечает 429
+        # «Подожди час» — бот передаёт этот текст, а не молчит (T5-21)
         match = PAYLOAD.match(message.text)
         kind, token = match.group(1), match.group(2)
         fn = invites.accept if kind == "inv" else setup.claim

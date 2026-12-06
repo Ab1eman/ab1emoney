@@ -6,8 +6,10 @@
 from __future__ import annotations
 
 import json
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Request, Response
+from pydantic import Field, StrictBool
 
 from budget import schemas as S
 from budget.access import budgets, core, invites, setup, user_settings, users
@@ -18,6 +20,28 @@ from budget.errors import ApiError, ErrorCode
 router = APIRouter()
 
 
+class LinkIn(S.In):
+    """POST /me/link (T3-8): без тела — добавить недостающий вход; {"replace": "tg"|"email"} — владелец аккаунта
+    сам подтверждает, что ссылка ЗАМЕНИТ этот вход (не админу)."""
+    replace: Literal["tg", "email"] | None = None
+
+
+Time = Annotated[str, Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")]
+
+
+class ReminderPatchStrict(S.In):
+    """PATCH /me/reminders без приведения типов (T5-24): "yes", 1, null → 422, а не молча true / «без изменений»."""
+    enabled: StrictBool = None
+    time: Time = None
+    promises: StrictBool = None
+    incomes: StrictBool = None
+    obligations: StrictBool = None
+    credit: StrictBool = None
+    month_report: StrictBool = None
+    weekly_backup: StrictBool = None
+    repeat_hint: StrictBool = None
+
+
 def _hub(request: Request):
     return request.app.state.access
 
@@ -26,17 +50,46 @@ def _channel(request: Request) -> str:
     return api.actor_of(request)
 
 
+def _session_login(request: Request) -> str | None:
+    """Каким входом пришёл запрос: "tg" (Mini App), "email" (Access) или None (local / сервисный токен)."""
+    identity = request.state.identity
+    if identity.auth_mode == "telegram" and identity.tg_user_id:
+        return "tg"
+    if identity.auth_mode == "cf_access" and identity.email:
+        return "email"
+    return None
+
+
+def _link_options(conn, user, session: str | None) -> dict:
+    """Что даст «Вход с другого устройства» (T3-8): add — какой вход добавится ссылкой (None — оба уже есть),
+    replace — какие входы ЭТОТ вход может заменить ссылкой «Заменить вход» (T3-R1: только вход старше 72 ч и не
+    моложе заменяемого; админу — никакие, только на сервере)."""
+    missing = [k for k in invites.LOGINS if not invites._has(user, k)]
+    return {"add": None if not missing else (missing[0] if len(missing) == 1 else "any"),
+            "replace": [k for k in invites.LOGINS if invites._has(user, k)
+                        and invites.replace_refusal(conn, user, session, k) is None]}
+
+
 def _me(request: Request, user) -> dict:
     hub = _hub(request)
     with hub.core.read() as conn:
         items = budgets.list_for(conn, user)
         default = budgets.default_for(conn, user)
+        notice = user_settings.login_notice(conn, user.id)
+        session = _session_login(request)
+        options = _link_options(conn, user, session)
+        if notice is not None:
+            notice["can_dismiss"] = any(user_settings.can_dismiss(i, session, user.login)
+                                        for i in user_settings._notices(conn, user.id))
     current = request.headers.get(BUDGET_HEADER)
     if current is None or current not in {b["id"] for b in items}:
         current = default.public_id if default else (items[0]["id"] if items else None)
+    # режим «только чтение» для интерфейса (T2-3 / T3-1): роль в текущем бюджете и можно ли в нём писать
+    role = next((b["role"] for b in items if b["id"] == current), None)
     return {"auth_mode": request.state.identity.auth_mode,
             "user": {"id": user.id, "name": user.name, "email": user.email, "tg_user_id": user.tg_user_id,
-                     "is_admin": user.is_admin},
+                     "is_admin": user.is_admin, "login_notice": notice, "link_options": options,
+                     "current_role": role, "can_write": role == "owner"},
             "budgets": items, "current_budget": current}
 
 
@@ -73,7 +126,7 @@ def get_reminders(request: Request):
 
 
 @router.patch("/me/reminders", dependencies=[policy("user")])
-def patch_reminders(request: Request, body: S.ReminderSettingsPatch):
+def patch_reminders(request: Request, body: ReminderPatchStrict):
     user = current_user(request)
     with _hub(request).core.write() as conn:
         data = user_settings.patch_reminders(conn, user.id, api.sent(body), _channel(request))
@@ -81,12 +134,34 @@ def patch_reminders(request: Request, body: S.ReminderSettingsPatch):
 
 
 @router.post("/me/link", dependencies=[policy("user")])
-def link_me(request: Request):
-    """«Вход с компьютера»: одноразовая ссылка для себя — открыть на компьютере (за Access) и привязать почту."""
+def link_me(request: Request, body: LinkIn | None = None):
+    """«Вход с другого устройства»: одноразовая ссылка для себя. Добавляет НЕДОСТАЮЩИЙ вход; заменить имеющийся —
+    только {"replace": …} (подтверждение владельца аккаунта). Новая ссылка гасит прежние (T3-8 = T5-6)."""
+    user = current_user(request)
+    refused = None
+    with _hub(request).core.write() as conn:
+        try:
+            row, token = invites.create_link(conn, user, _channel(request), replace=body.replace if body else None,
+                                             session=_session_login(request))
+        except invites.RefusedKeep as exc:          # отказ, но плашка и журнал попытки сохраняются (T3-R1)
+            refused = exc
+    if refused is not None:
+        raise refused
+    return api.respond(S.LinkOut, {"links": _links(request, token, telegram=row["bind"] != "email"),
+                                   "expires_at": row["expires_at"]}, status=201)
+
+
+@router.delete("/me/login-notice", dependencies=[policy("user")])
+def dismiss_login_notice(request: Request):
+    """Закрыть плашки о входах (user.login_notice в /me). Закрывает только прежний вход: плашку о новом входе
+    (или о попытке замены) сам этот вход не снимет — 403 notice_needs_old_login (T3-R1)."""
     user = current_user(request)
     with _hub(request).core.write() as conn:
-        row, token = invites.create_link(conn, user, _channel(request))
-    return api.respond(S.LinkOut, {"links": _links(request, token), "expires_at": row["expires_at"]}, status=201)
+        closed, left = user_settings.dismiss_login_notice(conn, user.id, _session_login(request), user.login)
+    if left and not closed:
+        raise ApiError(ErrorCode.FORBIDDEN, "Эту плашку закрывает прежний вход — открой приложение там, где входил "
+                       "раньше. Если новый вход не твой — напиши администратору.", {"reason": "notice_needs_old_login"})
+    return Response(status_code=204)
 
 
 @router.get("/access/budgets", dependencies=[policy("user")])
@@ -225,7 +300,7 @@ def patch_user(request: Request, user_id: int, body: S.AccessUserPatch):
         if changes.get("disabled") is not None:
             users.set_disabled(conn, admin, user_id, bool(changes["disabled"]), _channel(request))
         if changes.get("name"):
-            users.rename(conn, user_id, changes["name"], _channel(request))
+            users.rename(conn, user_id, changes["name"], _channel(request), actor_id=admin.id)
     return api.respond(S.AccessOut, _access(request))
 
 

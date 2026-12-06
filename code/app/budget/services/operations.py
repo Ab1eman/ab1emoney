@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import sqlite3
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from budget import money, timeutil
 from budget.errors import ApiError, ErrorCode
@@ -18,6 +18,7 @@ SAVINGS_KINDS = ("crypto", "savings")
 POSITIVE_ONLY = ("income", "loan_back", "inflow")
 NEGATIVE_ONLY = ("loan_out", "saving")
 FEE_CATEGORY = "bank.fee3"
+MAX_AMOUNT = 10_000_000_000   # T5-15: 100 млн в валюте записи — больше в личном бюджете не бывает (опечатка)
 
 SELECT = """
 SELECT o.*, a.name AS account_name, c.code AS category_code, c.name AS category_name,
@@ -167,6 +168,8 @@ def check_fields(op_type: str, amount: int, category: dict | None, person_id: in
     errors: dict[str, str] = {}
     if amount == 0:
         errors["amount"] = "не может быть 0"
+    elif abs(amount) > MAX_AMOUNT:
+        errors["amount"] = "слишком большая сумма — проверь, не лишние ли цифры"
     elif not is_leg and op_type in POSITIVE_ONLY and amount < 0:
         errors["amount"] = "для этого типа сумма с плюсом (деньги пришли)"
     elif not is_leg and op_type in NEGATIVE_ONLY and amount > 0:
@@ -332,10 +335,78 @@ def matching_expected_income(conn: sqlite3.Connection, op: dict) -> dict | None:
 
 
 # ------------------------------------------------------------------ создание
+def free_deleted_client_id(conn: sqlite3.Connection, client_id: str, table: str = "operations") -> bool:
+    """T5-1: ключ удалённой записи не держит повтор. Тот же client_id после удаления — новая запись
+    (бот «Пришло» второй раз, «как вчера»), а удалённая получает ключ «<ключ>~del<id>» вместе со своей
+    семьёй (вторая нога, комиссии). Сеть-повторы одного запроса до этого не доходят: их отдаёт
+    idempotency_keys с сохранённым ответом. → True, если ключ освобождён."""
+    row = common.row(conn, f"SELECT id, deleted_at FROM {table} WHERE client_id=?", (client_id,))  # noqa: S608
+    if not row or not row["deleted_at"]:
+        return False
+    suffix = f"~del{row['id']}"
+    if table == "operations":
+        for tail in ("", ":to", ":fee", ":to:fee"):
+            conn.execute("UPDATE operations SET client_id=? WHERE client_id=? AND deleted_at IS NOT NULL",
+                         (client_id + suffix + tail, client_id + tail))
+    else:
+        conn.execute(f"UPDATE {table} SET client_id=? WHERE id=?", (client_id + suffix, row["id"]))  # noqa: S608
+    return True
+
+
+PAIR_GAP_SECONDS = 120
+
+
+def pair_transfer_legs(conn: sqlite3.Connection, ids: list[int] | None = None) -> list[tuple[int, int]]:
+    """T4-9: ноги перевода между своими из выписок (каждый банк — своей строкой) связать transfer_group,
+    чтобы удаление и правка шли парой. Пара — та же сумма в сомах с обратным знаком, другой счёт, не дальше
+    2 минут, и обе ноги друг для друга ближайшие и единственные (то же правило, что миграция 012).
+    ids — только пары, где есть хотя бы одна из этих операций (после импорта). → [(списание, зачисление)].
+    Нога, чья пара «pair:…» удалена (откат импорта), снова свободна; новая группа не совпадает со старой,
+    чтобы восстановление удалённой ноги не собрало троих."""
+    legs = common.rows(conn, "SELECT id, account_id, amount_kgs, ts FROM operations o WHERE type IN ('transfer','saving') "
+                             "AND deleted_at IS NULL AND is_fee=0 AND (transfer_group IS NULL OR "
+                             "(transfer_group LIKE 'pair:%' AND NOT EXISTS (SELECT 1 FROM operations x WHERE "
+                             "x.transfer_group=o.transfer_group AND x.id<>o.id AND x.deleted_at IS NULL)))")
+    moment = {r["id"]: datetime.fromisoformat(r["ts"]) for r in legs}
+    cand: list[tuple[int, int, float]] = []
+    for a in legs:
+        if a["amount_kgs"] >= 0:
+            continue
+        for b in legs:
+            if b["amount_kgs"] == -a["amount_kgs"] and b["account_id"] != a["account_id"]:
+                gap = abs((moment[a["id"]] - moment[b["id"]]).total_seconds())
+                if gap <= PAIR_GAP_SECONDS:
+                    cand.append((a["id"], b["id"], gap))
+    made = []
+    for a, b, gap in cand:
+        best_a = [c for c in cand if c[0] == a]
+        best_b = [c for c in cand if c[1] == b]
+        if min(c[2] for c in best_a) != gap or min(c[2] for c in best_b) != gap:
+            continue
+        if sum(c[2] == gap for c in best_a) != 1 or sum(c[2] == gap for c in best_b) != 1:
+            continue
+        if ids is not None and a not in ids and b not in ids:
+            continue
+        group = f"pair:{a}"
+        if common.row(conn, "SELECT 1 FROM operations WHERE transfer_group=? AND id NOT IN (?, ?)", (group, a, b)):
+            group = f"pair:{a}-{b}"
+        for ident in (a, b):
+            row = common.row(conn, "SELECT * FROM operations WHERE id=?", (ident,))
+            _save(conn, row, {"transfer_group": group}, "system")
+        made.append((a, b))
+    return made
+
+
+def _check_person_active(person: dict | None, op_type: str, amount: int) -> None:
+    """T1-16: архивному человеку новых займов не дают (возвраты от него — можно)."""
+    if person and person["is_archived"] and (op_type == "loan_out" or (op_type == "my_debt" and amount > 0)):
+        raise common.invalid({"person_id": "человек в архиве — верни его из архива, чтобы записать займ"})
+
+
 def create(conn: sqlite3.Connection, data: dict, actor: str) -> tuple[dict, bool]:
     """→ (OperationCreated, replay). data — поля OperationCreate."""
     existing = common.row(conn, "SELECT * FROM operations WHERE client_id=?", (data["client_id"],))
-    if existing:
+    if existing and not free_deleted_client_id(conn, data["client_id"]):
         return _replay(conn, existing, data), True
 
     op_type = str(data["type"])
@@ -361,6 +432,7 @@ def create(conn: sqlite3.Connection, data: dict, actor: str) -> tuple[dict, bool
         category = None
     if op_type in LEG_TYPES:
         person = None
+    _check_person_active(person, op_type, amount)
     person_id = person["id"] if person else None
     errors = check_fields(op_type, amount, category, person_id, "ok")
     try:
@@ -615,6 +687,22 @@ def _save(conn: sqlite3.Connection, op: dict, changes: dict, actor: str, action:
     common.audit(conn, actor, "operations", op["id"], action, common.diff_of(op, changes))
 
 
+def _merchant_after_person(conn: sqlite3.Connection, before: dict, new: dict, changes: dict) -> tuple[str, str] | None:
+    """T1-R1: у записи с человеком название — его имя (так её заводит ядро). Сменили человека, а название
+    осталось именем прежнего и его не правят в этом же запросе — название тоже меняется на имя нового.
+    Своё название записи не трогается. → (было, стало) или None."""
+    if changes.get("merchant", before["merchant"]) != before["merchant"] or not before["merchant"]:
+        return None
+    if not new["person_id"] or not before["person_id"] or new["person_id"] == before["person_id"]:
+        return None
+    old = common.scalar(conn, "SELECT display_name FROM people WHERE id=?", (before["person_id"],))
+    name = common.scalar(conn, "SELECT display_name FROM people WHERE id=?", (new["person_id"],))
+    if old is None or before["merchant"] != old or not name:
+        return None
+    changes["merchant"] = new["merchant"] = name
+    return old, name
+
+
 def patch(conn: sqlite3.Connection, op_id: int, data: dict, actor: str, config=None) -> dict:
     """→ OperationUpdated. data — только присланные поля OperationPatch."""
     before = get_row(conn, op_id)
@@ -664,6 +752,7 @@ def patch(conn: sqlite3.Connection, op_id: int, data: dict, actor: str, config=N
             changes["person_id"] = new["person_id"] = owner
     if before["is_fee"] and new["type"] != "expense":
         raise common.invalid({"type": "строка комиссии — всегда расход"})
+    renamed = _merchant_after_person(conn, before, new, changes)
 
     meaning_changed = any(k in changes and changes[k] != before[k] for k in ("type", "category_id", "person_id"))
     if "status" not in changes and before["status"] == "review" and meaning_changed:
@@ -690,12 +779,17 @@ def patch(conn: sqlite3.Connection, op_id: int, data: dict, actor: str, config=N
         changes["rule_id"] = None  # поправлено руками: правило это больше не перекрасит
     changes = {k: v for k, v in changes.items() if v != before.get(k)}
     _save(conn, before, changes, actor)
+    if renamed:      # T1-R1: у строки комиссии то же название — следом
+        conn.execute("UPDATE operations SET merchant=?, updated_at=?, version=version+1 WHERE parent_id=? "
+                     "AND is_fee=1 AND merchant=?", (renamed[1], timeutil.now_ts(), op_id, renamed[0]))
 
     extra_ids: list[int] = []
     if money_changed:
         extra_ids += _sync_fee(conn, before, new, account, actor)
     extra_ids += _sync_leg(conn, before, new, actor)
     _sync_debt(conn, before, new, actor)
+    if credit_fee is None and new["account_id"] != before["account_id"] and not before["is_fee"]:
+        credit_fee = _fee_after_move(conn, op_id, before, account, actor)
     if credit_fee is not None:
         touched = _set_credit_fee(conn, op_id, bool(credit_fee), actor)
         extra_ids += [i for i in touched if i != op_id and i not in extra_ids]
@@ -708,6 +802,34 @@ def patch(conn: sqlite3.Connection, op_id: int, data: dict, actor: str, config=N
     row = get_row(conn, op_id)
     return {"operation": op_out(row), "extra": [get_out(conn, i) for i in extra_ids], "rule_created": rule_created,
             "similar_count": similar, "warnings": _warnings_for(conn, row)}
+
+
+def _fee_after_move(conn: sqlite3.Connection, op_id: int, before: dict, account: dict, actor: str) -> bool | None:
+    """Запись перенесли на другой счёт, а про галочку «кредитные средства» не сказали.
+
+    T1-10: займ «с 3% в долге» ушёл на счёт без комиссии — 3% выходят из суммы и из долга.
+    T1-11: запись вернулась на кредитку — галочка как при создании (§6.9 auto_fee).
+    → что сделать с галочкой дальше (None — ничего).
+    """
+    old_bp = common.scalar(conn, "SELECT transfer_fee_bp FROM accounts WHERE id=?", (before["account_id"],)) or 0
+    if account["transfer_fee_bp"] <= 0 < old_bp and before["credit_fee"]:
+        op = get_row(conn, op_id)
+        event = _own_event(conn, op) if op["type"] == "loan_out" else None
+        if event and event["includes_fee"]:
+            amount = -money.div_round(-op["amount"] * 10_000, 10_000 + old_bp)    # сумма без сложенных 3%
+            shift = money.convert(amount - op["amount"], op["currency"], op["rate_e4"])
+            _save(conn, op, {"amount": amount, "amount_kgs": op["amount_kgs"] + shift}, actor)
+            upd = {"amount": abs(op["amount_kgs"] + shift), "includes_fee": 0}
+            common.update(conn, "debt_events", event["id"], upd, bump_version=True, touch=True)
+            common.audit(conn, actor, "debt_events", event["id"], "update", common.diff_of(event, upd))
+        return None
+    if account["transfer_fee_bp"] > 0 >= old_bp and not before["credit_fee"]:
+        op = get_row(conn, op_id)
+        if op["type"] in LEG_TYPES or _fee_children(conn, op_id):
+            return None
+        if auto_fee(account, op["type"], op["amount"], op["person_id"], op["category_code"]):
+            return True
+    return None
 
 
 MONEY_KEYS = ("amount", "currency", "rate_e4", "amount_kgs", "orig_amount", "orig_currency", "orig_rate_e4")
@@ -818,8 +940,7 @@ def _own_event(conn: sqlite3.Connection, op: dict) -> dict | None:
     if not event or common.scalar(conn, "SELECT COUNT(*) FROM operations WHERE debt_event_id=? AND deleted_at IS NULL",
                                   (event["id"],)) != 1:
         return None
-    mine = event["client_id"] == op["client_id"] or event["client_id"].startswith(f"op:{op['client_id']}")
-    return event if mine else None
+    return event if owns_event(event, op["client_id"]) else None
 
 
 def _set_credit_fee(conn: sqlite3.Connection, op_id: int, wanted: bool, actor: str) -> list[int]:
@@ -902,8 +1023,7 @@ def _sync_debt(conn: sqlite3.Connection, before: dict, new: dict, actor: str) ->
         event = common.row(conn, "SELECT * FROM debt_events WHERE id=?", (before["debt_event_id"],))
         linked = common.scalar(conn, "SELECT COUNT(*) FROM operations WHERE debt_event_id=? AND deleted_at IS NULL",
                                (event["id"],))
-        own = linked == 1 and (event["client_id"] == before["client_id"]
-                               or event["client_id"].startswith(f"op:{before['client_id']}"))
+        own = linked == 1 and owns_event(event, before["client_id"])
         if kind == event["kind"] and new["person_id"] == event["person_id"]:
             if own:
                 upd = {}
@@ -915,17 +1035,21 @@ def _sync_debt(conn: sqlite3.Connection, before: dict, new: dict, actor: str) ->
                     common.update(conn, "debt_events", event["id"], upd, bump_version=True, touch=True)
                     common.audit(conn, actor, "debt_events", event["id"], "update", common.diff_of(event, upd))
             return
+        # T1-2: займ «с 3% в долге» переехал к другому человеку — 3% в долге едут с ним
+        carry_fee = bool(own and kind == "lent" == event["kind"] and event["includes_fee"])
         if own:
             debts.delete_event_row(conn, event["id"], actor)
         conn.execute("UPDATE operations SET debt_event_id=NULL WHERE id=?", (before["id"],))
     elif not (changed["type"] or changed["person_id"]):
         return
+    else:
+        carry_fee = False
     if kind:
         found = debts.find_unlinked(conn, new["person_id"], kind, abs(new["amount_kgs"]), new["ts"][:10])
         if found:
             conn.execute("UPDATE operations SET debt_event_id=? WHERE id=?", (found, before["id"]))
         else:
-            _create_event_for(conn, before["id"], kind, False, before["source"], actor)
+            _create_event_for(conn, before["id"], kind, carry_fee, before["source"], actor)
 
 
 # ------------------------------------------------------------------ удаление и восстановление
@@ -942,17 +1066,64 @@ def _family(conn: sqlite3.Connection, op: dict, deleted_at: str | None) -> list[
     return [common.row(conn, "SELECT * FROM operations WHERE id=?", (i,)) for i in sorted(ids)]
 
 
+def owns_event(event: dict, op_client_id: str) -> bool:
+    """Запись долга заведена самой операцией: тем же ключом (POST /debts/events с operation) или
+    «op:<ключ>» / «op:<ключ>:<n>» (операция с человеком, правка типа). Лист и ручные записи — нет."""
+    cid = event["client_id"]
+    base = f"op:{op_client_id}"
+    return cid == op_client_id or cid == base or (cid.startswith(base + ":") and cid[len(base) + 1:].isdigit())
+
+
+def _drop_own_event(conn: sqlite3.Connection, item: dict, stamp: str, actor: str) -> None:
+    """T1-1: удалили займ / возврат / «мой долг» — уходит и его запись долга (если она только его).
+    Помечается тем же временем удаления — по нему restore вернёт её вместе с операцией."""
+    if not item["debt_event_id"]:
+        return
+    event = common.row(conn, "SELECT * FROM debt_events WHERE id=? AND deleted_at IS NULL", (item["debt_event_id"],))
+    if not event or not owns_event(event, item["client_id"]):
+        return
+    if common.scalar(conn, "SELECT COUNT(*) FROM operations WHERE debt_event_id=? AND deleted_at IS NULL AND id<>?",
+                     (event["id"], item["id"])):
+        return
+    common.update(conn, "debt_events", event["id"], {"deleted_at": stamp}, bump_version=True, touch=True)
+    common.audit(conn, actor, "debt_events", event["id"], "delete", {"with_operation": item["id"]})
+    debts.reopen_promises(conn, event["id"], actor)
+
+
+def _restore_own_event(conn: sqlite3.Connection, item: dict, actor: str) -> bool:
+    """Запись долга, удалённая вместе с операцией (то же время), возвращается. → False — её нет и связь снять."""
+    event = common.row(conn, "SELECT * FROM debt_events WHERE id=?", (item["debt_event_id"],))
+    if not event:
+        return False
+    if not event["deleted_at"]:
+        return True
+    if event["deleted_at"] != item["deleted_at"]:
+        return False
+    owed_before = debts.owed(conn, event["person_id"])[0]
+    common.update(conn, "debt_events", event["id"], {"deleted_at": None}, bump_version=True, touch=True)
+    common.audit(conn, actor, "debt_events", event["id"], "restore", {"with_operation": item["id"]})
+    if event["kind"] == "repaid":
+        debts.apply_repayment(conn, event["person_id"], event["id"], event["amount"], event["date"], owed_before, actor)
+    return True
+
+
 def delete(conn: sqlite3.Connection, op_id: int, actor: str) -> dict:
-    """Мягко. Комиссия и вторая нога уходят вместе. Запись долга остаётся (§5.2)."""
+    """Мягко. Комиссия и вторая нога уходят вместе; запись долга, заведённая этой операцией, — тоже (T1-1).
+    Запись долга листа или ручная (операцию к ней только привязали) остаётся."""
     op = get_row(conn, op_id)
     if op["deleted_at"]:
         return op_out(op)
     stamp = timeutil.now_ts()
     for item in _family(conn, op, None):
+        _drop_own_event(conn, item, stamp, actor)
         _save(conn, item, {"deleted_at": stamp}, actor, "delete")
-        # «пришло» и «куплено», подтверждённые этой операцией, отменяются вместе с ней
-        conn.execute("UPDATE expected_incomes SET status='expected', version=version+1, updated_at=? "
-                     "WHERE operation_id=? AND status='received'", (stamp, item["id"]))
+        # «пришло» и «куплено», подтверждённые этой операцией, отменяются вместе с ней; связь снимается (T4-4),
+        # а в audit_log остаётся, чтобы restore вернул «пришло»
+        for e in common.rows(conn, "SELECT id FROM expected_incomes WHERE operation_id=?", (item["id"],)):
+            conn.execute("UPDATE expected_incomes SET status=CASE status WHEN 'received' THEN 'expected' "
+                         "ELSE status END, operation_id=NULL, version=version+1, updated_at=? WHERE id=?",
+                         (stamp, e["id"]))
+            common.audit(conn, actor, "expected_incomes", e["id"], "update", {"unlinked_operation": item["id"]})
         conn.execute("UPDATE planned_purchases SET status='planned', version=version+1, updated_at=? "
                      "WHERE operation_id=? AND status='bought'", (stamp, item["id"]))
         conn.execute("DELETE FROM obligation_payments WHERE operation_id=?", (item["id"],))
@@ -965,10 +1136,15 @@ def restore(conn: sqlite3.Connection, op_id: int, actor: str) -> dict:
         return op_out(op)
     for item in _family(conn, op, op["deleted_at"]):
         upd = {"deleted_at": None}
-        if item["debt_event_id"] and common.scalar(
-                conn, "SELECT 1 FROM debt_events WHERE id=? AND deleted_at IS NOT NULL", (item["debt_event_id"],)):
+        if item["debt_event_id"] and not _restore_own_event(conn, item, actor):
             upd["debt_event_id"] = None
         _save(conn, item, upd, actor, "restore")
+        now = timeutil.now_ts()
         conn.execute("UPDATE expected_incomes SET status='received', version=version+1, updated_at=? "
-                     "WHERE operation_id=? AND status='expected'", (timeutil.now_ts(), item["id"]))
+                     "WHERE operation_id=? AND status='expected'", (now, item["id"]))
+        for e in common.rows(conn, "SELECT entity_id FROM audit_log WHERE entity='expected_incomes' "
+                                   "AND json_extract(diff,'$.unlinked_operation')=?", (item["id"],)):
+            conn.execute("UPDATE expected_incomes SET status='received', operation_id=?, version=version+1, "
+                         "updated_at=? WHERE id=? AND status='expected' AND operation_id IS NULL",
+                         (item["id"], now, e["entity_id"]))
     return get_out(conn, op_id)

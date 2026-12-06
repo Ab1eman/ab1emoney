@@ -5,12 +5,14 @@ import { money, fmtMonth, fmtDay, fmtDate, addMonths, thisMonth, plural } from "
 import { S, applyOps, onChange, accounts, deleteOp, restoreOp, patchOp, allPeople, accShort } from "../store.js";
 import { apiGet } from "../api.js";
 import { opsOfMonth, placeOf, breakdown } from "../breakdown.js";
-import { spark } from "../charts.js";
-import { topbar, opRow, opSheet, pickCategory, opTitle, collapseTransfers, transferSheet } from "./common.js";
+import { spark, kfmt } from "../charts.js";
+import { topbar, monthFrom, opRow, opSheet, pickCategory, opTitle, collapseTransfers, transferSheet } from "./common.js";
 import { TYPE_VIEW, catEmoji, groupColor } from "../cats.js";
 import { tg } from "../tg.js";
 
 const PAGE = 80;
+// T2-11: от миллиона сом в плитке — «130 млн», полная сумма в подсказке (как в «Месяце»)
+const tileSum = n => (Math.abs(n) >= 1e8 ? html`<span title="${money(n, { round: true })}">${kfmt(n)}</span>` : money(n, { round: true }));
 let monthsRange = null;
 async function range() {
   if (monthsRange) return monthsRange;
@@ -23,7 +25,7 @@ async function range() {
 export async function mount(el, params, ctx) {
   const panel = !!ctx.panel;
   const st = {
-    month: params.month || thisMonth(), q: params.q || "", types: params.type ? params.type.split(",") : [], group: params.group || null,
+    month: monthFrom(params, thisMonth()), q: params.q || "", types: params.type ? params.type.split(",") : [], group: params.group || null,
     category: params.category ? Number(params.category) : null, account: params.account ? Number(params.account) : null,
     person: params.person ? Number(params.person) : null, review: params.status === "review", deleted: false, all: params.all === "1", shown: PAGE,
     view: ["cat", "place", "person"].includes(params.view) ? params.view : "all",
@@ -150,8 +152,8 @@ export async function mount(el, params, ctx) {
           ${chips.length ? html`<div class="chips">${chips}${chip("сбросить", { act: "reset", cls: "dashed" })}</div>` : ""}
         </div>
         <div class="feed-sum">
-          <div class="stat"><div class="k">Расходы</div><div class="v">${money(-exp, { round: true })}</div></div>
-          <div class="stat"><div class="k">Доход</div><div class="v pos">${money(inc, { round: true })}</div></div>
+          <div class="stat"><div class="k">Расходы</div><div class="v">${tileSum(-exp)}</div></div>
+          <div class="stat"><div class="k">Доход</div><div class="v pos">${tileSum(inc)}</div></div>
           <div class="stat"><div class="k">Операций</div><div class="v">${list.length}</div></div>
         </div>
         <div class="seg feed-views" role="tablist">${VIEWS.map(v => html`<button type="button" class="seg-btn ${st.view === v.k ? "on" : ""}" data-act="view" data-val="${v.k}" role="tab" aria-selected="${st.view === v.k}">${v.label}</button>`)}</div>`}
@@ -205,7 +207,7 @@ export async function mount(el, params, ctx) {
   });
 
   function monthSheet() {
-    const s = openSheet({
+    const s = openSheet({ roOk: true,
       title: "Месяц",
       body: html`<div class="chips wrap">${chip("Все месяцы", { on: st.all, act: "m", val: "all" })}${[...months].reverse().map(m => chip(fmtMonth(m), { on: !st.all && m === st.month, act: "m", val: m }))}</div>`,
     });
@@ -214,7 +216,7 @@ export async function mount(el, params, ctx) {
 
   function filterSheet() {
     const tmp = { ...st, types: [...st.types] };
-    const s = openSheet({ title: "Фильтры", full: true, body: () => fview(), footer: html`<button class="btn btn-lg" data-f="reset">Сбросить</button><button class="btn btn-lg btn-primary" data-f="ok">Показать</button>` });
+    const s = openSheet({ roOk: true, title: "Фильтры", full: true, body: () => fview(), footer: html`<button class="btn btn-lg" data-f="reset">Сбросить</button><button class="btn btn-lg btn-primary" data-f="ok">Показать</button>` });
     function fview() {
       const ppl = allPeople().filter(p => ops.some(o => o.person_id === p.id));
       return html`
@@ -246,6 +248,7 @@ export async function mount(el, params, ctx) {
   el.addEventListener("pointerdown", e => {
     const r = e.target.closest(".row.swipe");
     if (!r || panel || e.button > 0) return;
+    if (document.documentElement.classList.contains("ro")) return; // режим просмотра: свайп «удалить / категория» — запись
     sw = { r, x0: e.clientX, y0: e.clientY, dx: 0, active: false, bg: r.parentElement.querySelector(".swipe-bg") };
   });
   el.addEventListener("pointermove", e => {

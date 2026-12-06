@@ -4,9 +4,9 @@ import { html, raw, render, ico, amt, catIco, avatar, chip, toggle, badge, openS
 import { money, fmtNum, fmtRate, parseAmount, toInput, todayStr, nowTs, addMonths, thisMonth, fmtTime, shortName } from "../format.js";
 import { savingsAccount, freeAccount } from "../store.js";
 import { readOnly, budgetName } from "../accounts.js";
-import { S, hasFeature, accounts, accShort, createOp, useTemplate, undoCreate, feeFor, last, setLast, bumpCat, catByCode, allPeople, applyOps, onChange, incomeGroup, incomeGroups, liveCat, expenseGroups } from "../store.js";
+import { S, hasFeature, accounts, accShort, createOp, useTemplate, undoCreate, feeFor, last, setLast, bumpCat, catByCode, allPeople, applyOps, onChange, incomeGroup, incomeGroups, liveCat, expenseGroups, entityCreate } from "../store.js";
 import { apiGet, apiPost, isMock } from "../api.js";
-import { localParse, extraPart } from "../quickparse.js";
+import { localParse, extraPart, badDates, MAX_UNITS } from "../quickparse.js";
 import { tg } from "../tg.js";
 import { topbar, keypadHtml, pressKey, displayAmount, pickCategory, pickAccount, pickPerson, opRow, opSheet, accIcon, collapseTransfers, transferSheet } from "./common.js";
 import { TYPE_VIEW, catEmoji, groupColor } from "../cats.js";
@@ -68,7 +68,9 @@ export async function mount(el, params, ctx) {
   const signed = () => (st.type === "found" ? (st.lost ? -1 : 1) : ["income", "loan_back"].includes(st.type) ? 1 : -1) * amount();
   const needCat = () => st.type === "expense" || st.type === "income";
   const needPerson = () => ["loan_out", "loan_back", "for_other"].includes(st.type);
-  const canSave = () => amount() > 0 && (!needCat() || st.cat) && (!needPerson() || st.person) && (!["transfer", "saving"].includes(st.type) || (st.to && st.to !== st.acc));
+  // предел, как у разбора текста и ядра (T6-R2, решение мозга): больше 10 млн — не сумма (лишние цифры), в очередь не идёт
+  const tooBig = () => amount() > MAX_UNITS * 100;
+  const canSave = () => amount() > 0 && !tooBig() && (!needCat() || st.cat) && (!needPerson() || st.person) && (!["transfer", "saving"].includes(st.type) || (st.to && st.to !== st.acc));
   // валюта записи (п. 17 владельца): сом или $; $ по умолчанию со счёта в $, но счёт можно сменить — пересчитает ядро
   const rateE4 = () => st.rate || S.meta.rate.rate_e4;
   const toKgs = minor => (st.cur === "USD" ? Math.round(minor * rateE4() / 10000) : minor);
@@ -83,6 +85,7 @@ export async function mount(el, params, ctx) {
   const fee = () => (creditApplies() && amount() ? Math.round(Math.abs(toAcc(amount())) * acc().transfer_fee_bp / 10000) : null);
 
   function hint() {
+    if (tooBig()) return html`<span class="neg">Слишком большая сумма — проверь, не лишние ли цифры (не больше 10 000 000).</span>`;
     if (!amount() && !creditVisible()) {
       if (needCat() && st.cat) return html`<span class="dim">Набери сумму</span>`;
       return html`<span class="muted">${st.type === "loan_back" ? "Кто вернул? Тап по человеку подставит весь долг" : st.type === "loan_out" ? "Сумма и кому" : "Сумма, потом категория"}</span>`;
@@ -152,7 +155,9 @@ export async function mount(el, params, ctx) {
     })}</div>`;
   }
   async function useRepeat(key) {
+    if (doubleTap("rep:" + key)) return;
     const r = repeat.find(x => x.key === key); if (!r) return;
+    repeat = repeat.filter(x => x !== r); // сразу: второй тап по тому же чипу записи не создаст
     const res = await createOp({ ...r.operation, ts: nowTs() }, { label: `как обычно: ${r.merchant || r.category_name}` });
     tg.haptic("success");
     if (r.category_id) bumpCat(r.category_id);
@@ -185,7 +190,7 @@ export async function mount(el, params, ctx) {
               <div class="cur-seg" role="group" aria-label="Валюта">${[["KGS", "сом"], ["USD", "$"]].map(([c, l]) => html`<button type="button" class="${st.cur === c ? "on" : ""}" data-act="cur" data-val="${c}">${l}</button>`)}</div>
               ${["transfer", "saving"].includes(st.type) ? "" : html`<button class="acc-pill" data-act="acc">${accIcon(a?.kind)}<span>${accShort(a)}</span>${ico("chevD", { size: 14 })}</button>`}
               ${st.type === "expense" && amount() && hasFeature("split") ? html`<button class="acc-pill" data-act="split" title="Разделить счёт с людьми">${ico("users", { size: 16 })}<span>Разделить</span></button>` : ""}
-              ${st.date && st.date !== todayStr() ? html`<span class="badge accent">${ico("calendar", { size: 13 })} ${st.date.slice(8)}.${st.date.slice(5, 7)}</span>` : ""}
+              ${(st.date && st.date !== todayStr()) || st.time ? html`<span class="badge accent">${ico("calendar", { size: 13 })} ${st.date && st.date !== todayStr() ? `${st.date.slice(8)}.${st.date.slice(5, 7)}` : "сегодня"}${st.time ? ` ${st.time}` : ""}</span>` : ""}
               ${st.comment ? html`<span class="badge">${st.comment}</span>` : ""}
               ${st.one_off ? html`<span class="badge">разовая</span>` : ""}
             </div>
@@ -259,17 +264,36 @@ export async function mount(el, params, ctx) {
     } catch { host.innerHTML = ""; }
   }
 
+  // Время записи (T1-15): выбранное в «Подробнее» время действует и при дате «сегодня»; без времени — сейчас
+  // (сегодня) или 12:00 (другой день)
+  function whenTs() {
+    const today = todayStr();
+    if (st.date && st.date !== today) return `${st.date}T${st.time || "12:00"}:00+06:00`;
+    if (st.time) return `${today}T${st.time}:00+06:00`;
+    return null;
+  }
+  // повторное нажатие той же кнопки (шаблон, «как обычно») в пределах 0,8 с — это двойной тап, а не вторая покупка
+  const tapAt = new Map();
+  function doubleTap(k, ms = 800) { const now = Date.now(), t = tapAt.get(k) || 0; tapAt.set(k, now); return now - t < ms; }
   // Q идея 1: Enter / «Сохранить» / тап по категории без суммы — не молчать, а сказать, чего не хватает
   function pulseAmount() { const av = $(".amount-box", el); av?.classList.add("pulse"); setTimeout(() => av?.classList.remove("pulse"), 700); }
   function whyNot() {
-    const m = !amount() ? "Сначала сумма" : needCat() && !st.cat ? "Выбери категорию" : needPerson() && !st.person ? "Выбери человека"
+    const m = !amount() ? "Сначала сумма" : tooBig() ? "Слишком большая сумма — проверь, не лишние ли цифры" : needCat() && !st.cat ? "Выбери категорию" : needPerson() && !st.person ? "Выбери человека"
       : ["transfer", "saving"].includes(st.type) && !(st.to && st.to !== st.acc) ? "Выбери счёт «Куда»" : "";
     if (!m) return;
     toast(m, { timeout: 1800, kind: "err" });
     if (!amount()) pulseAmount();
   }
+  // Одно нажатие — одна запись (T6-1, T6-2): пока запись ставится, повторный вызов (второй тап, Enter, кнопка Telegram)
+  // ничего не делает; сразу после записи форма пуста — лишний тап молча игнорируется, без «Сначала сумма».
+  let saving = false, savedAt = 0;
   async function save() {
-    if (!canSave()) { tg.haptic("error"); whyNot(); return; }
+    if (saving) return;
+    if (!canSave()) { if (Date.now() - savedAt < 1200) return; tg.haptic("error"); whyNot(); return; }
+    saving = true;
+    try { await doSave(); } finally { saving = false; savedAt = Date.now(); }
+  }
+  async function doSave() {
     const a = amount();
     const body = { type: st.type, amount: signed(), account_id: st.acc };
     body.currency = st.cur; // явно: сумма введена в этой валюте
@@ -292,7 +316,8 @@ export async function mount(el, params, ctx) {
       // получатель получает введённую сумму (в своей валюте)
       body.counter_amount = B.currency === st.cur ? a : B.currency === "KGS" ? toKgs(a) : Math.round(a * 10000 / rateE4());
     }
-    if (st.date && st.date !== todayStr()) body.ts = `${st.date}T${st.time || "12:00"}:00+06:00`;
+    const ts = whenTs();
+    if (ts) body.ts = ts;
     const label = needCat() ? S.cat.get(st.cat).name : needPerson() ? allPeople().find(p => p.id === st.person)?.display_name : TYPE_VIEW[st.type].short;
     const res = await createOp(body, { label });
     tg.haptic("success");
@@ -350,7 +375,7 @@ export async function mount(el, params, ctx) {
     if (a === "mode") { st.mode = st.mode === "text" ? "keys" : "text"; draw(); if (st.mode === "text") setTimeout(() => $("[data-text]", el)?.focus(), 50); }
     if (a === "split") {
       const { splitSheet } = await import("../split.js");
-      splitSheet({ amount: amount(), currency: st.cur, account_id: st.acc || undefined, category_id: st.cat, comment: st.comment || undefined, ts: st.date && st.date !== todayStr() ? `${st.date}T12:00:00+06:00` : undefined })
+      splitSheet({ amount: amount(), currency: st.cur, account_id: st.acc || undefined, category_id: st.cat, comment: st.comment || undefined, ts: whenTs() || undefined })
         .then(r => { if (r) { st.text = ""; st.comment = ""; draw(); } });
       return;
     }
@@ -398,6 +423,7 @@ export async function mount(el, params, ctx) {
   });
 
   async function useTpl(id) {
+    if (doubleTap("tpl:" + id)) return;
     const t = S.meta.templates.find(x => x.id === id);
     if (!t) return;
     const typed = amount();
@@ -461,25 +487,45 @@ export async function mount(el, params, ctx) {
   function drawDrafts() {
     const host = $("[data-drafts]", el);
     render(host, html`${st.unparsed ? html`<div class="note warn" style="margin-bottom:8px">${ico("alert", { size: 18 })}<span>Не разобрал: «${st.unparsed}» — этого нет в записях ниже. Допиши отдельной строкой.</span></div>` : ""}${(st.drafts || []).map((d, i) => draftCard(d, i))}
-      ${st.drafts?.filter(d => !d._ok).length > 1 ? html`<button class="btn btn-primary btn-lg btn-block" data-dall>${ico("check", { size: 18 })} Записать все (${st.drafts.filter(d => !d._ok).length})</button>` : ""}`);
+      ${st.drafts?.filter(d => !d._ok && draftReady(d)).length > 1 ? html`<button class="btn btn-primary btn-lg btn-block" data-dall>${ico("check", { size: 18 })} Записать все (${st.drafts.filter(d => !d._ok && draftReady(d)).length})</button>` : ""}`);
+  }
+  // черновик можно записать: есть сумма и в missing нет ничего, что не закрыто на карточке. Одна проверка для «Записать»,
+  // «Записать все (N)» и самой записи (T6-R1: «Записать все» раньше обходила метки bad_date / too_large / рубли)
+  // «куда» у перевода/«Отложил» не блокирует: без него «Записать» откроет клавиатуру с уже набранным;
+  // новый человек из текста («дал Саше») добавится при «Записать»
+  function draftReady(d) {
+    return !!d && !!d.amount && Math.abs(d.amount) <= MAX_UNITS * 100 && !(d.missing || []).filter(m => m !== "counter_account_id"
+      && !(m === "category_id" && d.category_id) && !(m === "person_id" && (d.person_id || d.new_person)) && !(m === "account_id" && d.account_id)).length;
+  }
+  // почему черновик не записать — те же метки, что у ядра и бота (drafts[].missing): рубли, > 10 млн, несуществующая дата
+  function draftWhy(d) {
+    const m = d.missing || [], out = [];
+    if (m.includes("unsupported_currency")) out.push("Рубли не поддерживаю — напиши в сомах или $ и разбери ещё раз.");
+    if (m.includes("too_large")) out.push("Слишком большая сумма — проверь, не лишние ли цифры, и разбери ещё раз.");
+    if (m.includes("bad_date")) { const b = badDates(d.text); out.push(`Нет такой даты${b.length ? ` — «${b.join("», «")}»` : ""}: проверь число и разбери ещё раз. Сегодняшней датой молча не запишу.`); }
+    return out;
   }
   function draftCard(d, i) {
     if (d._ok) return html`<div class="card draft done">${ico("checkCircle", { size: 20, cls: "pos" })} <span>${d._label}</span></div>`;
     const c = S.cat.get(d.category_id), g = c ? S.catGroup.get(c.id) : null;
     const p = allPeople().find(x => x.id === d.person_id);
     const a = S.acc.get(d.account_id);
-    const ok = d.amount && !(d.missing || []).filter(m => !(m === "category_id" && d.category_id) && !(m === "person_id" && d.person_id) && !(m === "account_id" && d.account_id)).length;
+    const ok = draftReady(d);
     return html`<div class="card draft" data-i="${i}">
       <div class="draft-top">${catIco(c?.code, g?.code, { size: 40, emoji: c ? undefined : TYPE_VIEW[d.type].emoji, color: c ? undefined : TYPE_VIEW[d.type].color })}
         <div class="row-main"><div class="row-title">${TYPE_VIEW[d.type].short}${p ? ` · ${p.display_name}` : ""}</div><div class="row-sub">«${d.text}»</div></div>
         ${d.amount ? amt(d.amount, { cur: d.currency }) : html`<span class="badge warn">нет суммы</span>`}</div>
       ${d.fee ? html`<div class="row-sub" style="margin:6px 0 0 52px">+3% = ${money(d.fee)}${freeAccount() ? ` · с «${freeAccount().name}» бесплатно` : ""}</div>` : ""}
+      ${draftWhy(d).map(t => html`<div class="note warn draft-why" style="margin-top:8px">${ico("alert", { size: 18 })}<span>${t}</span></div>`)}
       ${d.extra ? html`<div class="note warn draft-extra" style="margin-top:8px">${ico("alert", { size: 18 })}<span>Не разобрал: «${d.extra}» — вторая сумма в этой записи не учтена.</span><button class="btn btn-sm" data-dsplit="${i}">Отдельной записью</button></div>` : ""}
       <div class="chips wrap draft-chips">
         ${d.type === "expense" || d.type === "income" ? html`${[d.category_id, ...(d.category_alternatives || [])].filter(Boolean).slice(0, 4).map(id => chip(S.cat.get(id)?.name, { on: id === d.category_id, act: "dcat", val: `${i}:${id}`, emoji: catEmoji(S.cat.get(id)?.code) }))}${chip("другая…", { act: "dcatmore", val: i, cls: "dashed" })}` : ""}
         ${(d.person_candidates || []).length ? d.person_candidates.map(id => chip(allPeople().find(x => x.id === id)?.display_name, { on: id === d.person_id, act: "dp", val: `${i}:${id}` })) : ""}
-        ${["loan_out", "loan_back", "for_other", "my_debt"].includes(d.type) && !d.person_id && !(d.person_candidates || []).length ? chip("кто?", { act: "dpmore", val: i, cls: "dashed" }) : ""}
+        ${["loan_out", "loan_back", "for_other", "my_debt"].includes(d.type) && !d.person_id && d.new_person ? chip(`+ ${d.new_person} (новый)`, { on: true, act: "dpmore", val: i }) : ""}
+        ${["loan_out", "loan_back", "for_other", "my_debt"].includes(d.type) && !d.person_id && !d.new_person && !(d.person_candidates || []).length ? chip("кто?", { act: "dpmore", val: i, cls: "dashed" }) : ""}
+        ${d.ts && d.ts.slice(0, 16) !== nowTs().slice(0, 16) ? chip(`${d.ts.slice(0, 10) === todayStr() ? "сегодня" : `${d.ts.slice(8, 10)}.${d.ts.slice(5, 7)}`}${/T12:00/.test(d.ts) ? "" : ` ${d.ts.slice(11, 16)}`}`, { on: true, cls: "draft-when" }) : ""}
         ${chip(a ? accShort(a) : "какой счёт?", { act: "dacc", val: i, cls: a ? "" : "dashed" })}
+        ${["transfer", "saving"].includes(d.type) ? (() => { const t = S.acc.get(draftTo(d)); return chip(t ? `→ ${accShort(t)}` : "куда?", { act: "dto", val: i, cls: t ? "" : "dashed" }); })() : ""}
       </div>
       <div class="btn-row" style="margin-top:10px"><button class="btn" data-dno="${i}">${ico("x", { size: 18 })} Убрать</button><button class="btn btn-primary" data-dok="${i}" ${ok ? "" : raw("disabled")}>${ico("check", { size: 18 })} Записать</button></div>
     </div>`;
@@ -489,6 +535,7 @@ export async function mount(el, params, ctx) {
   on(el, "click", "[data-act=dp]", b => { const [i, id] = b.dataset.val.split(":").map(Number); st.drafts[i].person_id = id; drawDrafts(); });
   on(el, "click", "[data-act=dpmore]", async b => { const i = Number(b.dataset.val); const id = await pickPerson({}); if (id) { st.drafts[i].person_id = id; drawDrafts(); } });
   on(el, "click", "[data-act=dacc]", async b => { const i = Number(b.dataset.val); const id = await pickAccount({ selected: st.drafts[i].account_id }); if (id) { st.drafts[i].account_id = id; drawDrafts(); } });
+  on(el, "click", "[data-act=dto]", async b => { const i = Number(b.dataset.val); const id = await pickAccount({ selected: draftTo(st.drafts[i]), exclude: st.drafts[i].account_id, title: "Куда" }); if (id) { st.drafts[i].counter_account_id = id; delete st.drafts[i].counter_amount; drawDrafts(); } });
   on(el, "click", "[data-dno]", b => { st.drafts.splice(Number(b.dataset.dno), 1); drawDrafts(); });
   // «Отдельной записью»: неразобранную часть разобрать как новую запись сразу после этой, из исходной убрать
   on(el, "click", "[data-dsplit]", async b => {
@@ -506,17 +553,52 @@ export async function mount(el, params, ctx) {
     drawDrafts();
   });
   on(el, "click", "[data-dok]", b => commitDraft(Number(b.dataset.dok)));
-  on(el, "click", "[data-dall]", async () => { for (let i = 0; i < st.drafts.length; i++) if (!st.drafts[i]._ok) await commitDraft(i, true); });
+  // «Записать все» — только готовые черновики; остальные (нет даты «31.02», рубли, > 10 млн, не выбран человек…) остаются
+  // на экране с причиной, и тост говорит, сколько не записано (T6-R1)
+  on(el, "click", "[data-dall]", async () => {
+    let skipped = 0;
+    for (let i = 0; i < st.drafts.length; i++) {
+      const d = st.drafts[i];
+      if (d._ok) continue;
+      if (!draftReady(d)) { skipped++; continue; }
+      await commitDraft(i, true);
+    }
+    if (skipped) toast(`${skipped} не записал — исправь текст и разбери ещё раз`, { kind: "err", timeout: 4000 });
+  });
   async function commitDraft(i, quiet) {
     const d = st.drafts[i];
-    if (!d.amount) return;
+    if (!d || !d.amount || d._ok || d._busy) return; // двойной тап по «Записать» — одна запись
+    if (!draftReady(d)) { if (!quiet) toast(draftWhy(d)[0] || "Черновик не готов — проверь его", { kind: "err" }); return; } // T6-R1
     const body = { type: d.type, amount: d.amount, account_id: d.account_id };
     if (d.currency) body.currency = d.currency; // черновик — всегда со своей валютой («$20 мбанк» не станет 20 сом)
     ["category_id", "person_id", "merchant", "comment"].forEach(k => { if (d[k] != null) body[k] = d[k]; });
     if (d.type === "income" || d.type === "expense") { if (!body.category_id) return toast("Выбери категорию", { kind: "err" }); }
-    if (["transfer", "saving"].includes(d.type)) return toast("Перевод — через клавиатуру", { kind: "err" });
+    if (d.ts) body.ts = d.ts; // «вчера», «05.12», «в 12:30» — время из текста (ядро, T1-6)
+    // «дал Саше 3000», а Саши нет в людях: карточка уже сказала «новый человек» — добавляем и пишем на него
+    if (!body.person_id && d.new_person && ["loan_out", "loan_back", "for_other", "my_debt"].includes(d.type)) {
+      d._busy = true;
+      try {
+        const pb = { display_name: d.new_person, full_name: null, relation: "friend", phone: null, aliases: [] };
+        const p = await entityCreate("person", "people", pb, { ...pb, telegram: null, notes: null, photo_url: null, is_archived: false, owed_to_me: 0, i_owe: 0, version: 1 }, { label: "новый человек" });
+        d.person_id = body.person_id = p.id; d.new_person = null;
+      } finally { d._busy = false; }
+    }
+    // «отложил 1000», «перевод 500 на мбанк» (T1-5): нужны оба счёта; не хватает — открываем клавиатуру с уже набранным
+    if (["transfer", "saving"].includes(d.type)) {
+      const from = d.account_id ?? S.meta.settings.default_account_id, to = draftTo(d);
+      if (!to || to === from) return toKeys(d, from, to);
+      const A = S.acc.get(from), B = S.acc.get(to), cur = d.currency || A?.currency || "KGS", abs = Math.abs(d.amount), r = S.meta.rate.rate_e4;
+      Object.assign(body, { account_id: from, counter_account_id: to, amount: -abs, currency: cur });
+      // сколько придёт на счёт «куда» — из черновика ядра (FP: counter_amount по курсу дня), пока «куда» не меняли; иначе — по курсу здесь
+      body.counter_amount = d.counter_amount != null && to === d.counter_account_id ? Math.abs(d.counter_amount)
+        : B.currency === cur ? abs : B.currency === "KGS" ? Math.round(abs * r / 10000) : Math.round(abs * 10000 / r);
+      if (A?.transfer_fee_bp) { if (hasFeature("credit_fee")) body.credit_fee = !!d.fee; else body.fee = d.fee || 0; }
+      delete body.category_id; delete body.person_id;
+    }
     const label = d.text;
-    const r = await createOp(body, { label });
+    d._busy = true;
+    let r;
+    try { r = await createOp(body, { label }); } finally { d._busy = false; }
     d._ok = true; d._label = `Записал: ${d.text}`; d._key = r.key;
     tg.haptic("success");
     if (!quiet) toast(`Записал · ${d.text}`, { action: "Отменить", timeout: 5000, onAction: async () => { await undoCreate(r.key); d._ok = false; drawDrafts(); } });
@@ -524,6 +606,14 @@ export async function mount(el, params, ctx) {
     if (st.drafts.every(x => x._ok)) { st.freeText = ""; const ta = $("[data-text]", el); if (ta) ta.value = ""; }
   }
 
+  // куда переводим: из черновика ядра (если оно его дало), иначе для «Отложил» — копилка
+  function draftTo(d) { return d.counter_account_id ?? (d.type === "saving" ? savingsAccount()?.id ?? null : null); }
+  function toKeys(d, from, to) {
+    Object.assign(st, { mode: "keys", type: d.type, text: toInput(Math.abs(d.amount)), acc: from, to: to && to !== from ? to : null, cur: d.currency || "KGS", credit: null });
+    if (st.type === "saving" && !st.to) st.to = savingsAccount()?.id !== from ? savingsAccount()?.id : null;
+    draw();
+    toast(st.to ? "Проверь счета и нажми «Сохранить»" : "Выбери счёт «Куда» и нажми «Сохранить»", { timeout: 2500 });
+  }
   draw();
   const off = onChange(() => { if (!panel) drawToday(); });
   // клавиатура компьютера: цифры, запятая, Backspace, Enter
@@ -534,7 +624,8 @@ export async function mount(el, params, ctx) {
     let k = null;
     if (/^[0-9]$/.test(e.key)) k = e.key; else if (e.key === "," || e.key === ".") k = ","; else if (e.key === "Backspace") k = "back";
     if (k) { st.text = pressKey(st.text, k); updateAmountOnly(); e.preventDefault(); }
-    if (e.key === "Enter") { e.preventDefault(); if (canSave()) save(); else whyNot(); }
+    // Enter: зажатая клавиша (автоповтор) — не новая запись (T6-2); повторный вход в save() отсекает сам save
+    if (e.key === "Enter") { e.preventDefault(); if (e.repeat) return; save(); }
   };
   document.addEventListener("keydown", onKey);
   return () => { off(); document.removeEventListener("keydown", onKey); removeEventListener("resize", onVp); removeEventListener("budget:viewport", onVp); wideMQ.removeEventListener?.("change", onWide); if (!panel) tg.main(null); };

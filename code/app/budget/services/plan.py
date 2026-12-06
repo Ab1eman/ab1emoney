@@ -442,6 +442,38 @@ def income_category(conn: sqlite3.Connection, e: dict) -> int | None:
     return categories.income_by_source(conn, e["source"]) or categories.id_by_code(conn, "income.other")
 
 
+def recorded_incomes(conn: sqlite3.Connection, e: dict) -> list[dict]:
+    """T4-4 / T5-R1: все живые доходы, которые подходят под ожидание, но ещё не закрыли ни одно ожидание.
+    Подходит: та же категория (план или источник ожидания), та же валюта (исходная или счёта), сумма ±15%,
+    день — с 1-го числа месяца окна до конца окна + 3 дня. Порядок — самый похожий первым (ближе по сумме,
+    потом по дате к окну). Одна строка — однозначно; больше — решает человек."""
+    category = income_category(conn, e)
+    start = e["window_from"][:8] + "01"
+    end = str(date.fromisoformat(e["window_to"]) + timedelta(days=3))
+    found = []
+    for op in common.rows(conn, "SELECT * FROM operations o WHERE o.type='income' AND o.deleted_at IS NULL "
+                                "AND o.is_fee=0 AND o.category_id=? AND o.day BETWEEN ? AND ? AND NOT EXISTS "
+                                "(SELECT 1 FROM expected_incomes x WHERE x.operation_id=o.id AND x.status='received') "
+                                "ORDER BY o.ts, o.id", (category, start, end)):
+        amount = op["orig_amount"] if op["orig_currency"] == e["currency"] else (
+            op["amount"] if op["currency"] == e["currency"] else None)
+        if amount is not None and abs(amount - e["amount"]) * 100 <= e["amount"] * 15:
+            day = date.fromisoformat(op["day"])
+            away = max((date.fromisoformat(e["window_from"]) - day).days,
+                       (day - date.fromisoformat(e["window_to"])).days, 0)
+            found.append((abs(amount - e["amount"]), away, op))
+    found.sort(key=lambda x: (x[0], x[1]))
+    return [op for _, _, op in found]
+
+
+def recorded_income_for(conn: sqlite3.Connection, e: dict) -> dict | None:
+    """«Записан ли уже доход по этому ожиданию?» (T4-4, T5-R1) → самая похожая живая операция дохода или None.
+    Спрашивают прогноз (предупреждение income_maybe_received), бот перед «Пришло» и напоминаниями. e — строка
+    expected_incomes (dict). Привязать найденное — receive_income(conn, e["id"], {"operation_id": op["id"]}, actor)."""
+    found = recorded_incomes(conn, e)
+    return found[0] if found else None
+
+
 def mark_received(conn: sqlite3.Connection, ident: int, operation_id: int, actor: str) -> None:
     common.update(conn, "expected_incomes", ident, {"status": "received", "operation_id": operation_id},
                   bump_version=True, touch=True)
@@ -650,7 +682,11 @@ def limit_warnings(conn: sqlite3.Connection, month: str, category_id: int | None
 
 # ------------------------------------------------------------------ «отложил»
 def saved_for(conn: sqlite3.Connection, month: str) -> tuple[int, str]:
-    """(сколько отложил, откуда): ввод владельца, иначе остаток накоплений; прошлые месяцы — 0."""
+    """(сколько отложил, откуда): ввод владельца, иначе остаток накоплений; прошлые месяцы — 0.
+
+    T4-1: остаток накоплений вычитается из (а) только за те счета, что в неё вошли (in_forecast) —
+    деньги выключенного из прогноза счёта в (а) не входят, второй раз их не вычитают (решение 9).
+    """
     from budget.services import accounts
 
     row = common.row(conn, "SELECT saved_amount FROM month_plans WHERE month=?", (month,))
@@ -659,7 +695,8 @@ def saved_for(conn: sqlite3.Connection, month: str) -> tuple[int, str]:
     if month < timeutil.current_month():
         return 0, "savings_balance"
     total = 0
-    for acc in common.rows(conn, "SELECT * FROM accounts WHERE is_archived=0 AND kind IN (?,?)", SAVINGS_KINDS):
+    for acc in common.rows(conn, "SELECT * FROM accounts WHERE is_archived=0 AND in_forecast=1 "
+                                 "AND kind IN (?,?)", SAVINGS_KINDS):
         total += accounts.account_out(conn, acc)["balance_kgs"]
     return max(total, 0), "savings_balance"
 

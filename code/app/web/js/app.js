@@ -31,6 +31,15 @@ const MORE = [
 ];
 // в бюджете «только просмотр» нет подсказок и импорта (ядро ответит 403 — не показываем)
 const moreList = () => MORE.filter(m => !(readOnly() && ["hints", "import"].includes(m.r)));
+// экраны, которых в режиме просмотра нет совсем: по прямой ссылке — «здесь только просмотр», не форма и не 403 (T3-1, T2-4)
+const RO_CLOSED = new Set(["import", "hints", "telegram", "setup"]);
+// кнопки записи на экранах (не в листах): в режиме просмотра нажатие гасится, сами кнопки скрыты CSS (screens.css, .ro …)
+const RO_WRITE = ['.fc-add', '[data-act="add"]', '[data-act^="add-"]', '.dossier-actions', '.share-btn', '[data-act="photo"]', '[data-act="promise"]',
+  '[data-act="kept"]', '[data-act="broken"]', '.icon-btn[data-act="edit"]', '[data-act="notes"]', '[data-act="alias-add"]', '[data-act="alias-del"]',
+  '.check-btn[data-act="inc"]', '[data-act="recv"]', '[data-act="pur-amt"]', '[data-act="purchase-amount"]', '[data-act="saved"]', '[data-act="unreceive"]',
+  '[data-act="g-up"]', '[data-act="g-down"]', '[data-act="g-edit"]', '[data-act="c-up"]', '[data-act="c-down"]', '[data-act="c-edit"]',
+  '[data-act="place-edit"]', '[data-act="place-merge"]', '[data-act="borrow"]', '[data-act="repay-mine"]', '[data-act="lent"]', '[data-act="repaid"]',
+  '[data-act="remind"]', '[data-act="share"]', '[data-act="quick"]', '[data-act="gp-edit"]', '[data-act="toggle-done"]'].join(", ");
 const SCREENS = {
   quick: () => import("./screens/quick.js"),
   feed: () => import("./screens/feed.js"),
@@ -121,7 +130,7 @@ async function route() {
   document.body.dataset.route = name;
   tg.syncBack();
   try {
-    const mod = await SCREENS[name]();
+    const mod = readOnly() && RO_CLOSED.has(name) ? { mount: mountRoClosed } : await SCREENS[name]();
     if (token !== cur.token) return;
     const host = document.createElement("div");
     host.className = "route";
@@ -171,6 +180,13 @@ async function syncAside(name) {
   asideCleanup = await mod.mount(host, {}, { go, back, panel: true });
 }
 window.matchMedia("(min-width: 1280px)").addEventListener("change", () => syncAside(parseHash().name));
+
+// ------------------------------------------------------------------ закрытый в режиме просмотра экран
+function mountRoClosed(el) {
+  render(el, html`<header class="topbar has-back"><button class="icon-btn" data-nav-back aria-label="Назад">${ico("chevL")}</button><h1>Только просмотр</h1><div class="topbar-actions"><span data-status></span></div></header>
+    <div class="screen ro-screen">${empty({ emoji: "🔒", title: "Здесь только просмотр", text: "Этот бюджет открыт тебе для чтения: записывать, импортировать и настраивать в нём нельзя.",
+      action: html`<a class="btn btn-primary" href="#/feed">К ленте</a>` })}</div>`);
+}
 
 // ------------------------------------------------------------------ «Ещё»
 function mountMore(el) {
@@ -415,6 +431,14 @@ async function boot() {
     return;
   }
   api.setWriteGuard(readOnly);
+  // T2-3 = T3-1: в режиме просмотра нажатие на кнопку записи гасится до обработчиков экрана (они висят ниже по дереву);
+  // сами кнопки скрыты CSS (.ro … в screens.css — тот же список)
+  document.addEventListener("click", e => {
+    if (!readOnly()) return;
+    const t = e.target.closest?.(RO_WRITE);
+    if (!t || t.closest(".sheet-wrap")) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+  }, true);
   let roToastAt = 0;
   document.addEventListener("budget:readonly", () => { if (Date.now() - roToastAt > 2500) { roToastAt = Date.now(); toast("Это чужой бюджет — тут только просмотр", { kind: "err" }); } });
   shell();
@@ -451,7 +475,8 @@ async function boot() {
   { const st = history.state || {}; depth = typeof st.depth === "number" ? st.depth : 0; history.replaceState({ ...st, depth }, ""); }
   window.addEventListener("hashchange", () => { markEntry(); route(); });
   // первый запуск (п. 26): пустая база — мастер «счета → бот → курс» вместо пустого «Ввода»
-  if (S.meta?.setup?.needed && (!location.hash || location.hash === "#/" || location.hash.startsWith("#/quick"))) {
+  // T2-4: в чужом бюджете (просмотрщик, админ) мастер не показываем — заполнять его может только владелец
+  if (S.meta?.setup?.needed && !readOnly() && (!location.hash || location.hash === "#/" || location.hash.startsWith("#/quick"))) {
     try { const m = await import("./screens/setup.js"); if (m.setupNeeded()) history.replaceState(history.state, "", location.pathname + location.search + "#/setup"); } catch {}
   }
   await reconcileOverlay().catch(() => {}); // наложение, пережившее подтверждение сервера, не должно перекрывать свежие данные

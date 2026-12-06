@@ -1,6 +1,7 @@
 // Разбор свободного текста на клиенте (contract.md §5.6) — тот же смысл, что у POST /quick/parse.
 // Работает на моках и без сети; при живом ядре строка ввода сначала спрашивает сервер.
-import { S, feeFor, catByCode, allPeople } from "./store.js";
+import { S, feeFor, catByCode, allPeople, savingsAccount, freeAccount } from "./store.js";
+import { todayStr } from "./format.js";
 
 const norm = s => (s || "").toLowerCase().replace(/ё/g, "е").replace(/[^\p{L}\p{N}\s$.,]/gu, " ").replace(/\s+/g, " ").trim();
 const stem = w => w.slice(0, 4);
@@ -114,9 +115,97 @@ const NOT_A_SUM_AFTER = new RegExp(`\\s*(?:-?(?:го|ого|е|ое)${NB}|чис
 const COMMA_RE = /(?<!\d),|,(?!\d)/;
 const lowRu = s => s.toLowerCase().replace(/ё/g, "е");
 const numVal = s => Number(s.replace(/[\s  ]/g, "").replace(",", "."));
+// Как в ядре (services/quickparse.py, T5-R3/R5/R6): «500 руб» — не сомы (сумма не берётся, причина unsupported_currency;
+// «350р» — по-прежнему сомы); сумма больше 10 млн — не сумма (too_large); «31.02» — несуществующая дата, не сумма 31,02
+// и не «сегодня» молча (bad_date).
+export const MAX_UNITS = 10_000_000;
+const RUB_AFTER = /^\s?руб/;
+const NUM_DATE = new RegExp(`(?<![\\p{L}\\p{N}_.,:/])(\\d{1,2})[./](\\d{1,2})(?:[./](\\d{4}|\\d{2}))?(?!${L}|[.,/]\\d)`, "gu");
+function realDate(d, m, y) {
+  const today = new Date(), year = y || today.getFullYear();
+  const dt = new Date(year, m - 1, d);
+  if (dt.getFullYear() !== year || dt.getMonth() !== m - 1 || dt.getDate() !== d) return null;
+  return dt;
+}
+/** Числовые даты в тексте: [{start, end, text, bad}] — правило ядра (_when_spans): «5.12» без второй суммы, года
+ *  и двух цифр в обоих числах — это сумма, а не дата. */
+function numDates(low) {
+  const out = [];
+  for (const m of low.matchAll(NUM_DATE)) {
+    const rest = low.slice(0, m.index) + " " + low.slice(m.index + m[0].length);
+    const bothPadded = m[1].length === 2 && m[2].length === 2;
+    if (!(m[3] || bothPadded || /\d/.test(rest))) continue;   // как any(AMOUNT_RE.finditer(rest)) в ядре
+    const y = m[3] ? Number(m[3]) + (m[3].length === 2 ? 2000 : 0) : null;
+    const ok = realDate(Number(m[1]), Number(m[2]), y);
+    if (ok || (Number(m[1]) >= 1 && Number(m[1]) <= 31 && Number(m[2]) >= 1 && Number(m[2]) <= 12)) {
+      out.push({ start: m.index, end: m.index + m[0].length, text: m[0], bad: !ok });
+    }
+  }
+  return out;
+}
+// ---- «когда» — как _when_spans ядра: [{start, end, kind: 'day'|'time'|'bad', value}] по порядку, без пересечений
+const DAY_WORDS = { позавчера: -2, вчера: -1, сегодня: 0 };
+const MONTHS = [["янв(?:аря)?", 1], ["фев(?:раля)?", 2], ["мар(?:та)?", 3], ["апр(?:еля)?", 4], ["ма[йя]", 5], ["июн[ья]?", 6],
+  ["июл[ья]?", 7], ["авг(?:уста)?", 8], ["сен(?:тября)?", 9], ["окт(?:ября)?", 10], ["ноя(?:бря)?", 11], ["дек(?:абря)?", 12]];
+const REL_RE = new RegExp(`(?<!${L})(позавчера|вчера|сегодня)(?!${L})`, "gu");
+const WORD_DATE_RE = new RegExp(`(?<![\\p{L}\\p{N}_.,:/])(\\d{1,2})\\s+(${MONTHS.map(([p]) => `(?:${p})`).join("|")})\\.?(?!${L})(?:\\s+(20[2-3]\\d)(?!\\d))?`, "gu");
+const TIME_RE = new RegExp(`(?<![\\p{L}\\p{N}_.:])(?:в\\s+)?([01]?\\d|2[0-3]):([0-5]\\d)(?![\\p{L}\\p{N}_:])`, "gu");
+const ymd = dt => `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+const todayDate = () => { const [y, m, d] = todayStr().split("-").map(Number); return new Date(y, m - 1, d); };
+/** как _real_date ядра: без года — ближайшая дата не дальше 180 дней вперёд, иначе прошлый год */
+function coreDate(d, m, y) {
+  const today = todayDate();
+  if (y) return realDate(d, m, y);
+  const found = realDate(d, m, today.getFullYear());
+  if (!found) return null;
+  return found - today <= 180 * 864e5 ? found : realDate(d, m, today.getFullYear() - 1);
+}
+function whenSpans(low) {
+  const found = [], today = todayDate();
+  for (const m of low.matchAll(REL_RE)) {
+    const dt = new Date(today); dt.setDate(dt.getDate() + DAY_WORDS[m[1]]);
+    found.push({ start: m.index, end: m.index + m[0].length, kind: "day", value: ymd(dt) });
+  }
+  for (const m of low.matchAll(WORD_DATE_RE)) {
+    const mon = MONTHS.find(([p]) => new RegExp(`^(?:${p})$`, "u").test(m[2]))?.[1];
+    const dt = mon && coreDate(Number(m[1]), mon, m[3] ? Number(m[3]) : null);
+    if (dt) found.push({ start: m.index, end: m.index + m[0].length, kind: "day", value: ymd(dt) });
+  }
+  for (const x of numDates(low)) {
+    const [d, mo, y] = x.text.split(/[./]/).map(Number);
+    const dt = x.bad ? null : coreDate(d, mo, y ? y + (y < 100 ? 2000 : 0) : null);
+    found.push({ start: x.start, end: x.end, kind: dt ? "day" : "bad", value: dt ? ymd(dt) : x.text });
+  }
+  for (const m of low.matchAll(TIME_RE)) {
+    found.push({ start: m.index, end: m.index + m[0].length, kind: "time", value: `${m[1].padStart(2, "0")}:${m[2]}` });
+  }
+  found.sort((a, b) => a.start - b.start || a.end - b.end);
+  const out = [];
+  for (const s of found) if (!out.length || s.start >= out[out.length - 1].end) out.push(s);
+  return out;
+}
+/** Несуществующие даты в тексте («31.02») — для пояснения в черновике. */
+export function badDates(text) { return numDates(lowRu(String(text || ""))).filter(x => x.bad).map(x => x.text); }
+// Число-счётчик без валюты — не сумма (ядро, T6-R3): «2 человека», «3 чел», «персоны», «людей», «гостей», «друзей»,
+// «на двоих», «x2», «× 2», «*2» (COUNT_AFTER / COUNT_BEFORE ядра)
+const COUNT_AFTER = new RegExp(`\\s*(?:чел(?:овек[а]?)?(?!${L})|персон\\p{L}*|людей(?!${L})|гост(?:я|ей|и)(?!${L})|друзей(?!${L})|двоих|троих|\\s[xх×](?!${L}))`, "uy");
+const COUNT_BEFORE = /(?:^|[^\p{L}\p{N}_])[xх×*]\s?$/u;
+function isCount(low, start, end, marked) {
+  if (marked) return false;
+  COUNT_AFTER.lastIndex = end;
+  return COUNT_AFTER.test(low) || COUNT_BEFORE.test(low.slice(0, start));
+}
+/** Совпадение «суммы» — на самом деле рубли, счётчик или слишком большое число: не сумма (как _sums в ядре). */
+function notASum(low, m) {
+  const g = m.groups;
+  return RUB_AFTER.test(low.slice(m.index + m[0].length)) || numVal(g.num) * (g.mult ? 1000 : 1) > MAX_UNITS
+    || isCount(low, m.index, m.indices.groups.num[1], g.pre || g.post || g.mult);
+}
+const inDate = (dates, m) => dates.some(x => m.index >= x.start && m.index < x.end);
 function startsEntry(piece) {
-  const low = lowRu(piece), words = accountWords();
+  const low = lowRu(piece), words = accountWords(), dates = numDates(low);
   for (const m of low.matchAll(AMOUNT_G)) {
+    if (notASum(low, m) || inDate(dates, m)) continue;
     const g = m.groups, marked = g.pre || g.post || g.mult;
     if (!marked) {
       const endNum = m.indices.groups.num[1];
@@ -130,9 +219,10 @@ function startsEntry(piece) {
 /** Q №17 и идея 2: в одной записи вторая сумма («350 кофе 17 автобус») — это неразобранная часть. Возвращает текст
  *  от второй суммы до конца куска или null. Правила «что считать суммой» — те же, что при делении по запятым. */
 export function extraPart(piece) {
-  const text = String(piece || ""), low = lowRu(text), words = accountWords();
+  const text = String(piece || ""), low = lowRu(text), words = accountWords(), dates = numDates(low);
   let seen = 0;
   for (const m of low.matchAll(AMOUNT_G)) {
+    if (notASum(low, m) || inDate(dates, m)) continue;     // «500 руб», > 10 млн, «31.02» — не вторая сумма
     const g = m.groups, marked = g.pre || g.post || g.mult;
     if (!marked) {
       NOT_A_SUM_AFTER.lastIndex = m.indices.groups.num[1];
@@ -171,18 +261,47 @@ export function splitByCommas(chunk) {
 }
 
 function parseOne(raw, accId) {
-  const t = norm(raw);
-  // ---- сумма
-  let amount = null, currency = "KGS", amtText = "";
-  // номер карты из счёта («кк 1234 300») суммой не считается — как в ядре
-  const m = [...t.matchAll(/(\$\s*)?(\d{1,3}(?:[ ]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*(к(?![а-я])|k(?![a-z])|тыс\w*)?\s*(\$|usd|долл\w*)?/g)]
-    .find(x => !(isCardTail(x[2]) && !x[1] && !x[3] && !x[4])) || null;
+  // ---- когда (как extract_when + cut_bad_dates ядра): «вчера», «позавчера», «3 декабря», «05.12», «в 12:30» — вырезаются
+  // из текста до поиска суммы; «31.02» — несуществующая дата: bad_date, не сумма 31,02 и не «сегодня» молча.
+  // Только дата — полдень этого дня; только время — сегодня; сегодня без времени — «сейчас» (ts нет).
+  let src = String(raw), ts = null, badDate = false;
+  {
+    const spans = whenSpans(lowRu(src));
+    let day = null, clock = null;
+    const cut = [];
+    for (const s of spans) {
+      if (s.kind === "bad") { badDate = true; cut.push(s); }
+      else if (s.kind === "day" && day === null) { day = s.value; cut.push(s); }
+      else if (s.kind === "time" && clock === null) { clock = s.value; cut.push(s); }
+    }
+    for (const s of cut.sort((a, b) => b.start - a.start)) src = src.slice(0, s.start) + " " + src.slice(s.end);
+    if (day || clock) {
+      const today = todayStr(), ds = day || today;
+      if (clock || ds !== today) ts = `${ds}T${clock || "12:00"}:00+06:00`;
+    }
+  }
+  let t = norm(src.replace(/[×*]/g, " x "));   // «× 2», «*2» — знак счётчика (norm иначе выбросил бы его)
+  // ---- сумма (как AMOUNT_RE ядра): число не внутри слова («T6all», «2gis» — не сумма); номер карты из счёта
+  // («кк 1234 300») — не сумма; «500 руб» и > 10 млн — не сумма (причина — в missing); ноль — «нет суммы»
+  let amount = null, currency = null, amtText = "", amountProblem = null;
+  const all = [...t.matchAll(new RegExp(`(?<![\\p{L}\\p{N}_.,])(\\$\\s?)?(${NUMBER})(?:\\s?(тысяч[аи]?|тыс\\.?|к|k)(?!${L}))?` +
+    `(?:\\s?(\\$|usd|долл(?:ар(?:а|ов)?)?|бакс(?:а|ов)?|сом(?:а|ов)?|руб(?:лей|ля)?\\.?|с|р)(?!${L}))?(?!${L})`, "gu"))]
+    .filter(x => !(isCardTail(x[2]) && !x[1] && !x[3] && !x[4]));
+  const units = x => numVal(x[2]) * (x[3] ? 1000 : 1);
+  const rub = x => /^руб/.test(x[4] || "");
+  const count = x => { const s0 = x.index + x[0].indexOf(x[2]); return isCount(t, s0, s0 + x[2].length, x[1] || x[3] || x[4]); };
+  // рубли в куске — суммы нет совсем: другое число («2 человека») их не заменяет (ядро, T5-R3, T6-R3)
+  const hasRub = all.some(rub);
+  const m = hasRub ? null : all.find(x => !count(x) && units(x) <= MAX_UNITS && !t.slice(x.index + x[0].length).trimStart().startsWith("%")) || null;
+  if (!m && all.length) amountProblem = hasRub ? "unsupported_currency" : all.some(x => units(x) > MAX_UNITS) ? "too_large" : null;
   if (m) {
     amtText = m[0];
-    let v = Number(m[2].replace(/ /g, "").replace(",", "."));
-    if (m[3]) v *= 1000;
-    if (m[1] || m[4]) currency = "USD";
-    amount = Math.round(v * 100);
+    const mark = m[4] || "";
+    // написанную валюту не меняем; без неё — валюта счёта (ниже), как в ядре. «500 с кредитки»: «с» — предлог
+    if (m[1] || /^(\$|usd|долл|бакс)/.test(mark)) currency = "USD";
+    else if (mark && mark !== "с") currency = "KGS";
+    const v = units(m);
+    amount = v ? Math.round(v * 100) : null;
   }
   const rest = (m ? t.replace(m[0], " ") : t).replace(/\s+/g, " ").trim();
   const words = rest.split(" ").filter(Boolean);
@@ -275,13 +394,25 @@ function parseOne(raw, accId) {
   for (const w of words) { const a = accountByWord(w); if (a) { account_id = a.id; break; } }
   if (!account_id && currency === "USD") account_id = S.meta.accounts.find(a => a.currency === "USD")?.id ?? null;
   const missing = [];
+  // «отложил 1000» (T1-5): куда — копилка (счёт накоплений), откуда — счёт без комиссии, а не кредитка по умолчанию;
+  // «отложил 1000 на биржу» — названный счёт и есть «куда»
+  let counter_account_id = null;
+  if (type === "saving") {
+    const sav = savingsAccount();
+    if (account_id && sav && account_id === sav.id) account_id = null;
+    counter_account_id = sav?.id ?? null;
+    if (!account_id) account_id = (freeAccount() && freeAccount().id !== counter_account_id ? freeAccount().id : null) ?? (accId !== counter_account_id ? accId : null) ?? S.meta.settings.default_account_id;
+    if (!counter_account_id || counter_account_id === account_id) missing.push("counter_account_id");
+  }
   if (!account_id) {
     if (type === "loan_back" || type === "income") missing.push("account_id");
     else account_id = accId ?? S.meta.settings.default_account_id;
   }
-  if (amount === null) missing.push("amount");
+  if (amount === null) { missing.push("amount"); if (amountProblem) missing.push(amountProblem); }
+  if (badDate) missing.push("bad_date");
   if ((type === "expense" || type === "income") && !category_id) missing.push("category_id");
   if (needPerson && !person_id) missing.push("person_id");
+  if (!currency) currency = S.acc.get(account_id)?.currency || "KGS";   // «кофе 300 <счёт в $>» — в валюте счёта, как в ядре
   const signed = amount === null ? null : sign * amount;
   // ---- комментарий: остаток без служебных слов и имени
   let comment = null;
@@ -291,5 +422,5 @@ function parseOne(raw, accId) {
     comment = left || null;
   }
   const fee = signed !== null ? feeFor({ account_id, amount: signed, type, person_id, category_id }) : null;
-  return { text: raw, type, amount: signed, currency, account_id, category_id, person_id, merchant: null, comment, fee, confidence, category_alternatives: alternatives, person_candidates, missing };
+  return { text: raw, type, amount: signed, currency, account_id, ...(ts ? { ts } : {}), ...(type === "saving" ? { counter_account_id } : {}), category_id, person_id, merchant: null, comment, fee, confidence, category_alternatives: alternatives, person_candidates, missing };
 }

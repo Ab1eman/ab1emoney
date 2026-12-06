@@ -36,16 +36,16 @@ def only_files(world) -> None:
 def test_month_report_goes_on_the_first_to_owners_only(world, set_now):
     only_files(world)
     set_now(FIRST)
-    assert tick(world) == 2
+    assert tick(world) == 1           # у Боба бюджет пуст — отчёт ему не шлём (T5-18)
     sent = documents(world)
-    assert {d.chat_id for d in sent} == {OWNER, BOB} and VIEWER not in {d.chat_id for d in sent}
+    assert {d.chat_id for d in sent} == {OWNER} and VIEWER not in {d.chat_id for d in sent}
     for d in sent:
-        assert d.caption.startswith("Отчёт за Ноябрь 2026")
+        assert d.caption.startswith("Отчёт за ноябрь 2026")
         assert not re.search(r"\d", d.caption.replace("2026", "")), "в подписи нет сумм"
     assert exports(world) == [] and exports(world, BOB) == [], "файл после отправки удалён"
     assert tick(world) == 0, "за месяц один раз"
     set_now("2026-12-02T09:05:00+06:00")
-    assert tick(world) == 0 and len(documents(world)) == 2, "не 1-го числа — отчёта нет"
+    assert tick(world) == 0 and len(documents(world)) == 1, "в тот же месяц повторно не шлём"
 
 
 def test_month_report_can_be_switched_off(world, set_now):
@@ -58,8 +58,10 @@ def test_month_report_can_be_switched_off(world, set_now):
 
 def test_weekly_backup_needs_a_password_and_hides_it(world, set_now):
     only_files(world)
+    settings_of(world, OWNER, month_report=False)             # 6-е ещё в окне догона отчёта — здесь считаем копию
     set_now(SUNDAY)
-    assert tick(world) == 0 and not documents(world), "без пароля копии нет"
+    assert tick(world) == 1 and not documents(world), "без пароля копии нет, только одно сообщение об этом (T5-25)"
+    assert tick(world) == 0, "сообщение — раз в неделю"
     set_password(world, PASSWORD)
     assert tick(world) == 1
     (sent,) = documents(world)
@@ -75,15 +77,17 @@ def test_backup_switch_and_password_removal(world, set_now):
     only_files(world)
     set_password(world, PASSWORD)
     settings_of(world, OWNER, weekly_backup=False)
+    settings_of(world, OWNER, month_report=False)
     set_now(SUNDAY)
     assert tick(world) == 0 and not documents(world)
     settings_of(world, OWNER, weekly_backup=True)
-    set_password(world, None)                                 # пароль удалили — функция выключена
-    assert tick(world) == 0 and not documents(world)
+    set_password(world, None)                                 # пароль удалили — функция выключена, остаётся одно сообщение
+    assert tick(world) == 1 and not documents(world)
 
 
 def test_failed_send_still_removes_the_file_and_stops_after_three_tries(world, set_now, monkeypatch, caplog):
     only_files(world)
+    settings_of(world, OWNER, month_report=False)
     set_password(world, PASSWORD)
     set_now(SUNDAY)
     attempts = []

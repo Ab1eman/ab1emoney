@@ -51,8 +51,14 @@ def get(conn: sqlite3.Connection, person_id: int) -> dict:
 
 
 def balances(conn: sqlite3.Connection) -> dict[int, tuple[int, int]]:
-    """person_id → (мне должны, я должен), тыйыны."""
-    return {r["person_id"]: (r["owed_to_me"], r["i_owe"]) for r in conn.execute("SELECT * FROM v_person_debt")}
+    """person_id → (мне должны, я должен), тыйыны. Меньше сома по модулю — ноль (§6.3, T4-6)."""
+    return {r["person_id"]: (dust_free(r["owed_to_me"]), dust_free(r["i_owe"]))
+            for r in conn.execute("SELECT * FROM v_person_debt")}
+
+
+def dust_free(value: int) -> int:
+    """Копейки опечаток (35 000,01 против 35 000) не показываются долгом: |x| < 1 сома = 0."""
+    return 0 if abs(value or 0) < 100 else value
 
 
 def aliases(conn: sqlite3.Connection, person_id: int) -> list[dict]:
@@ -201,7 +207,22 @@ def patch(conn: sqlite3.Connection, person_id: int, changes: dict, actor: str) -
         changes["is_archived"] = int(changes["is_archived"])
     common.update(conn, "people", person_id, changes, bump_version=True, touch=True)
     common.audit(conn, actor, "people", person_id, "update", common.diff_of(p, changes))
+    if changes.get("display_name") and changes["display_name"] != p["display_name"]:
+        rename_in_operations(conn, person_id, p["display_name"], changes["display_name"])
+    if changes.get("is_archived") == 1 and not p["is_archived"]:
+        from budget.services import shares  # В-3 (FA): ушёл в архив — его ссылки отозвать явно
+
+        shares.revoke_for_person(conn, person_id, actor)
     return person_out(conn, get(conn, person_id))
+
+
+def rename_in_operations(conn: sqlite3.Connection, person_id: int, old: str, new: str) -> int:
+    """T1-3: у записей с человеком название — его имя (так их заводит ядро); переименовал — меняется и
+    оно (лента, поиск, топ мест). Своё название записи (не равное старому имени) не трогается."""
+    return conn.execute("UPDATE operations SET merchant=?, updated_at=?, version=version+1 "
+                        "WHERE merchant=? AND (person_id=? OR (is_fee=1 AND parent_id IN "
+                        "(SELECT id FROM operations WHERE person_id=?)))",
+                        (new, timeutil.now_ts(), old, person_id, person_id)).rowcount
 
 
 # ------------------------------------------------------------------ фото

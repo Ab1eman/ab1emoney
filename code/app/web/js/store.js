@@ -2,8 +2,9 @@
 // поверх ответов сервера (оптимистичный интерфейс, §5.5). Пока запись в очереди — она видна
 // сразу с пометкой «не отправлено». На моках оверлей живёт постоянно (сервер моков ничего не хранит).
 import * as api from "./api.js";
-import { uuid, nowTs, todayStr, setToday } from "./format.js";
+import { uuid, nowTs, todayStr, setToday, plural } from "./format.js";
 import { registerMeta } from "./cats.js";
+import { toast } from "./ui.js";
 
 export const S = {
   meta: null, acc: new Map(), cat: new Map(), grp: new Map(), catGroup: new Map(), people: new Map(), types: new Map(),
@@ -69,7 +70,25 @@ export function bumpCat(id) { const f = last("catfreq", {}); f[id] = (f[id] || 0
 const OVK = () => scopedKey(api.isMock() ? "overlay_mock" : "overlay_real");
 let OV = load();
 function load() { try { return JSON.parse(localStorage.getItem(OVK()) || "[]"); } catch { return []; } }
-function save() { localStorage.setItem(OVK(), JSON.stringify(OV)); changed(); }
+// Две вкладки пишут один ключ (T6-5): раньше вторая затирала «неотправленные» первой. Теперь записи, которых эта вкладка
+// никогда не знала (их сделала другая), при сохранении сохраняются и подхватываются; свои — по состоянию этой вкладки.
+const known = new Set(OV.map(e => e.key));
+function save() {
+  for (const e of load()) if (!known.has(e.key)) { OV.push(e); known.add(e.key); }
+  OV.forEach(e => known.add(e.key));
+  try { localStorage.setItem(OVK(), JSON.stringify(OV)); } catch {}
+  changed();
+}
+let storageTmr;
+window.addEventListener("storage", ev => {
+  if (ev.key !== OVK() || ev.newValue == null) return;
+  let theirs; try { theirs = JSON.parse(ev.newValue); } catch { return; }
+  let n = 0;
+  for (const e of theirs) if (!known.has(e.key)) { OV.push(e); known.add(e.key); n++; }
+  if (n) changed();
+  // то, что другая вкладка уже отправила, уйдёт из наложения при сверке с очередью (очередь у вкладок общая)
+  clearTimeout(storageTmr); storageTmr = setTimeout(() => reconcileOverlay().catch(() => {}), 11000);
+});
 const subs = new Set();
 export function onChange(fn) { subs.add(fn); return () => subs.delete(fn); }
 // Пока палец/мышь на экране, фоновые перерисовки ждут: иначе перерисовка между нажатием и отпусканием
@@ -96,20 +115,19 @@ function refreshMetaSoon() {
 api.onSent((it, resp) => {
   const e = OV.find(x => x.key === it.key);
   if (!api.isMock()) { api.invalidate(); refreshMetaSoon(); }
+  // для «Отменить» после отправки: что именно создал сервер (id, тип, человек, сумма)
+  const sop = resp?.data?.operation;
+  if (sop && Number.isInteger(sop.id)) sentOps.set(it.key, { ...sop });
   if (!e) return;
   if (api.isMock()) { e.pending = false; e.error = null; }
   else {
     // сервер теперь знает об изменении — свежие данные возьмём с сервера; новое имя/поля держим, пока не придёт meta
-    const op = resp?.data?.operation;
-    if (op && e.data?.op) sentIds.set(e.data.op.client_id, op.id);
     if (e.kind === "entity" && resp?.data && typeof resp.data === "object") e.pending = false;
     else OV = OV.filter(x => x !== e);
     setTimeout(() => { OV = OV.filter(x => x !== e); save(); }, 4000);
   }
   save();
 });
-// двойное нажатие склеено очередью — лишнюю оптимистичную запись убираем
-api.onDuplicate(newKey => { OV = OV.filter(x => x.key !== newKey); save(); });
 // запись убрали из очереди («Удалить» в листе «Не отправлено» или самопочинка) — убираем и её след в интерфейсе
 api.onDropped(key => { const n = OV.length; OV = OV.filter(x => x.key !== key); if (OV.length !== n) save(); });
 // Сервер не принял: правку/удаление/галочку на экранах НЕ показываем как применённую (откат к данным сервера);
@@ -122,7 +140,23 @@ api.onFailed((it, err) => {
   if (!api.isMock()) api.invalidate();
   save();
 });
-const sentIds = new Map();
+const sentOps = new Map();   // client_id → операция, как её вернул сервер (последние за сеанс)
+const trash = new Map();     // client_id → {entry, item}: неотправленная запись, удалённая из очереди («Вернуть» поставит её снова)
+
+// Сервер не отвечает / временно недоступен (T6-3, T6-9) — один раз сказать словами, что записи не потеряны; и когда отпустило
+let troubleShown = false;
+api.onStatus(st => {
+  if (api.isMock()) return;
+  if (st.trouble && !troubleShown) {
+    troubleShown = true;
+    const n = st.pending, m10 = n % 10, m100 = n % 100;
+    const w = m10 === 1 && m100 !== 11 ? "запись" : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? "записи" : "записей";
+    toast(n > 1 ? `Сервер не отвечает. ${n} ${w} — на телефоне, уйдут сами, как только он ответит` : "Сервер не отвечает. Запись на телефоне — уйдёт сама, как только он ответит", { kind: "off", timeout: 6000 });
+  } else if (troubleShown && !st.trouble && !st.pending) {
+    troubleShown = false;
+    if (!st.failed) toast("Сервер снова на связи — всё отправлено", { timeout: 3000 });
+  }
+});
 
 /** Собрать OperationOut-подобный объект из тела OperationCreate. */
 export function buildOp(b) {
@@ -199,7 +233,9 @@ export async function createOp(body, { label = "" } = {}) {
   }
   const entry = { key: body.client_id, kind: "op_create", pending: true, at: Date.now(), data: { op, extra }, label };
   OV.push(entry); save();
-  await api.apiSend("POST", "operations", body, { label });
+  // temps: карточка, открытая до отправки, правит/удаляет по этим id — очередь подменит их на настоящие (T1-14)
+  const temps = { op: op.id, fee: extra.find(x => x.is_fee)?.id, to: extra.find(x => !x.is_fee)?.id };
+  await api.apiSend("POST", "operations", body, { label, temps });
   return { key: body.client_id, op, extra };
 }
 
@@ -214,7 +250,7 @@ export async function useTemplate(t, amount) {
   if (fee) { const f = buildOp({ client_id: body.client_id + ":fee", account_id: t.account_id, amount: -fee, type: "expense", category_id: catByCode("bank.fee3")?.id, merchant: "Комиссия 3%" }); f.is_fee = true; extra.push(f); }
   OV.push({ key: body.client_id, kind: "op_create", pending: true, at: Date.now(), data: { op, extra }, label: t.title });
   save();
-  await api.apiSend("POST", `templates/${t.id}/use`, body, { label: t.title });
+  await api.apiSend("POST", `templates/${t.id}/use`, body, { label: t.title, temps: { op: op.id, fee: extra[0]?.id } });
   return { key: body.client_id, op };
 }
 
@@ -227,26 +263,57 @@ export async function undoCreate(key) {
     if (!dq && api.isMock()) await api.apiSend("DELETE", `operations/${e?.data?.op?.id ?? 0}`, null, { label: "отмена" });
     return true;
   }
-  const sid = sentIds.get(key);
-  if (sid) { await deleteOp({ id: sid, client_id: key, version: 1 }); return true; }
+  // уже на сервере — удаляем то, что он создал (вместе с долгом: интерфейс сразу показывает долг без этой записи, T1-1)
+  const sent = sentOps.get(key);
+  if (sent) { await deleteOp(sent); return true; }
+  // как раз отправляется — удалим по временному id: очередь подставит настоящий, как только запись сохранится
+  if (e?.data?.op) { await deleteOp(e.data.op); return true; }
   return false;
 }
 
+/** Что запись значит для долгов: человек и сдвиг «мне должны» / «я должен» (для наложения до ответа сервера). */
+function debtEffect(o) {
+  if (!o || !o.person_id || o.deleted_at) return null;
+  const a = Math.abs(o.amount_kgs ?? o.amount ?? 0);
+  if (o.type === "loan_out") return { pid: o.person_id, owed: a, iowe: 0 };
+  if (o.type === "loan_back") return { pid: o.person_id, owed: -a, iowe: 0 };
+  if (o.type === "my_debt") return { pid: o.person_id, owed: 0, iowe: o.amount > 0 ? a : -a };
+  return null;
+}
+const debtShape = o => ({ id: o.id, type: o.type, person_id: o.person_id ?? null, amount: o.amount, amount_kgs: o.amount_kgs, day: o.day });
+const PATCH_BODY = ["amount", "currency", "rate_e4", "type", "category_id", "account_id", "person_id", "merchant", "comment", "one_off", "ts", "credit_fee", "status"];
+
+// Правка записи. Неотправленную (создана офлайн) больше не снимаем с очереди и не ставим заново: раньше между этими
+// шагами запись пропадала с экранов (T1-13), а если очередь как раз её отправляла — правка не уходила никогда (T1-14).
+// Теперь правка — отдельный PATCH по временному id: он ждёт в очереди за созданием и уходит с настоящим id.
 export async function patchOp(op, patch) {
   const local = OV.find(x => x.kind === "op_create" && x.data.op.client_id === op.client_id);
+  const cur = local ? local.data.op : op;
+  const before = debtShape(cur);
   if (local) {
     Object.assign(local.data.op, patch, recompute(local.data.op, patch));
-    if (local.pending && await api.dequeue(local.key)) {
-      const b = opToBody(local.data.op);
-      await api.apiSend("POST", "operations", b, { label: local.label });
+    if (api.isMock()) { save(); return; }
+    // сервер эту запись отклонил — у него её нет: правим само тело в очереди и отправляем заново (без лишнего PATCH)
+    if (local.error) {
+      const it = (await api.queueItems()).find(i => i.key === local.key);
+      if (it && it.state !== "pending" && it.method === "POST" && it.body && typeof it.body === "object") {
+        const b = { ...it.body };
+        for (const k of PATCH_BODY) if (k in patch && k !== "status") b[k] = patch[k];
+        // займ «с 3% в долге»: в строке видна сумма с комиссией, в теле — без неё (её добавит ядро)
+        const bp = S.acc.get(b.account_id)?.transfer_fee_bp || 0;
+        if ("amount" in patch && cur._fee_in_debt && bp) b.amount = Math.round(patch.amount * 10000 / (10000 + bp));
+        local.error = null; local.pending = true; save();
+        await api.editItem(it.key, b);
+        return;
+      }
     }
-    save(); return;
   }
-  const body = { version: op.version, ...patch };
+  const body = { version: cur.version || op.version || 1, ...patch };
   const key = uuid();
-  OV.push({ key, kind: "op_patch", pending: true, at: Date.now(), data: { id: op.id, client_id: op.client_id, patch: { ...patch, ...recompute(op, patch) } } });
+  const after = { ...before, ...patch, ...recompute(cur, patch) };
+  OV.push({ key, kind: "op_patch", pending: true, at: Date.now(), data: { id: cur.id, client_id: op.client_id, patch: { ...patch, ...recompute(op, patch) }, before, after: debtShape(after) } });
   save();
-  await api.apiSend("PATCH", `operations/${op.id}`, body, { idempotencyKey: key, label: "правка" });
+  await api.apiSend("PATCH", `operations/${cur.id}`, body, { idempotencyKey: key, label: "правка" });
 }
 function recompute(op, patch) {
   const out = {};
@@ -260,30 +327,44 @@ function recompute(op, patch) {
   if ("ts" in patch && patch.ts) { out.day = patch.ts.slice(0, 10); out.month = patch.ts.slice(0, 7); }
   return out;
 }
-function opToBody(op) {
-  const b = { client_id: op.client_id, ts: op.ts, account_id: op.account_id, amount: op.amount + (op._fee_in_debt || 0), type: op.type, source: op.source === "template" ? "template" : "manual" };
-  ["category_id", "person_id", "merchant", "comment"].forEach(k => { if (op[k] != null) b[k] = op[k]; });
-  if (op.one_off) b.one_off = true;
-  return b;
-}
-
 export async function deleteOp(op) {
   const local = OV.find(x => x.kind === "op_create" && x.data.op.client_id === op.client_id);
-  if (local && local.pending && await api.dequeue(local.key)) { OV = OV.filter(x => x !== local); save(); return; }
+  // не отправленная (ждёт или отклонена сервером) — просто снимаем с очереди; «Вернуть» поставит её снова
+  if (local && !api.isMock() && (local.pending || local.error)) {
+    const it = await api.dequeue(local.key);
+    if (it) { trash.set(op.client_id, { entry: local, item: it }); OV = OV.filter(x => x !== local); save(); return; }
+  }
   if (local && api.isMock()) { local.data.op.deleted_at = nowTs(); save(); await api.apiSend("DELETE", `operations/${op.id}`, null, { label: "удаление" }); return; }
+  const cur = local ? local.data.op : op;
+  // как раз отправляется: прячем сразу, DELETE уйдёт следом по временному id (очередь подставит настоящий)
+  if (local) local.data.op.deleted_at = nowTs();
   const key = uuid();
-  OV.push({ key, kind: "op_delete", pending: true, at: Date.now(), data: { id: op.id, client_id: op.client_id } });
+  OV.push({ key, kind: "op_delete", pending: true, at: Date.now(), data: { id: cur.id, client_id: op.client_id, before: debtShape(cur) } });
   save();
-  await api.apiSend("DELETE", `operations/${op.id}`, null, { idempotencyKey: key, label: "удаление" });
+  await api.apiSend("DELETE", `operations/${cur.id}`, null, { idempotencyKey: key, label: "удаление" });
 }
 export async function restoreOp(op) {
+  // «Вернуть» неотправленную, которую только что сняли с очереди, — ставим ту же запись (тот же ключ) обратно
+  const t = trash.get(op.client_id);
+  if (t && !api.isMock()) {
+    trash.delete(op.client_id);
+    const entry = { ...t.entry, pending: true, error: null, at: Date.now() };
+    entry.data.op.deleted_at = null;
+    OV.push(entry); save();
+    const it = t.item;
+    await api.apiSend(it.method, it.path, it.body, { idempotencyKey: it.key, label: it.label, temp: it.temp, temps: it.temps });
+    return;
+  }
   const local = OV.find(x => x.kind === "op_create" && x.data.op.client_id === op.client_id);
   if (local) { local.data.op.deleted_at = null; save(); }
-  OV = OV.filter(x => !(x.kind === "op_delete" && x.data.id === op.id));
+  const hadDelete = OV.some(x => x.kind === "op_delete" && x.pending && (x.data.id === op.id || x.data.client_id === op.client_id));
+  OV = OV.filter(x => !(x.kind === "op_delete" && (x.data.id === op.id || x.data.client_id === op.client_id)));
   const key = uuid();
-  if (!local) OV.push({ key, kind: "op_restore", pending: true, at: Date.now(), data: { id: op.id } });
+  const id = local ? local.data.op.id : op.id;
+  // после удаления, которое сервер уже применил, долг вернётся — наложение покажет это сразу
+  if (!local) OV.push({ key, kind: "op_restore", pending: true, at: Date.now(), data: { id, client_id: op.client_id, before: debtShape(op), afterServerDelete: !hadDelete } });
   save();
-  await api.apiSend("POST", `operations/${op.id}/restore`, null, { idempotencyKey: key, label: "восстановление" });
+  await api.apiSend("POST", `operations/${id}/restore`, null, { idempotencyKey: key, label: "восстановление" });
 }
 
 /** Лента месяца + оверлей. */
@@ -303,10 +384,11 @@ export function applyOps(items, { month = null } = {}) {
       const o = byId.get(e.data.id) || byCid.get(e.data.client_id);
       if (o) { Object.assign(o, e.data.patch); o._pending = e.pending || o._pending; o._error = e.error; o.version = (o.version || 1) + (api.isMock() ? 0 : 0); }
     } else if (e.kind === "op_delete") {
-      const o = byId.get(e.data.id);
+      // по id, а для записи, удалённой ещё до отправки (временный id), — по client_id
+      const o = byId.get(e.data.id) || (e.data.client_id ? byCid.get(e.data.client_id) : null);
       if (o) { o.deleted_at = o.deleted_at || nowTs(); o._pending = e.pending; }
     } else if (e.kind === "op_restore") {
-      const o = byId.get(e.data.id);
+      const o = byId.get(e.data.id) || (e.data.client_id ? byCid.get(e.data.client_id) : null);
       if (o) { o.deleted_at = null; o._pending = e.pending; }
     }
   }
@@ -335,6 +417,15 @@ export async function debtEvent(body, { label = "" } = {}) {
 function debtDeltas() {
   const d = {};
   const add = (pid, owed, iowe, ev) => { (d[pid] ||= { owed: 0, iowe: 0, events: [] }); d[pid].owed += owed; d[pid].iowe += iowe; if (ev) d[pid].events.push(ev); };
+  const addEff = (x, sign) => { if (x) add(x.pid, sign * x.owed, sign * x.iowe, null); };
+  // правки/удаления записей, которые уже на сервере (у неотправленной всё учтено в самой op_create)
+  const localCids = new Set(OV.filter(e => e.kind === "op_create").map(e => e.data.op.client_id));
+  for (const e of OV) {
+    if (!e.pending || !e.data?.before || localCids.has(e.data.client_id)) continue;
+    if (e.kind === "op_patch") { addEff(debtEffect(e.data.before), -1); addEff(debtEffect(e.data.after), 1); }
+    else if (e.kind === "op_delete") addEff(debtEffect(e.data.before), -1);   // T1-1: удалили займ — долг меньше сразу
+    else if (e.kind === "op_restore" && e.data.afterServerDelete) addEff(debtEffect(e.data.before), 1);
+  }
   for (const e of OV) {
     if (e.kind === "op_create") {
       const o = e.data.op;
@@ -385,6 +476,16 @@ export function applyDossier(dos) {
   const out = structuredClone(dos);
   out.person = applyEntity("person", out.person);
   if (!x) return out;
+  // удалённые (ещё не подтверждённые) записи — их событий долга в досье уже нет (T1-1)
+  const gone = new Set(OV.filter(e => e.kind === "op_delete" && e.pending).map(e => e.data.id).filter(id => id > 0));
+  if (gone.size) {
+    out.events = out.events.filter(ev => {
+      if (!(ev.operation_ids || []).some(id => gone.has(id))) return true;
+      if (ev.kind === "lent") out.stats.lent_total -= ev.amount;
+      if (ev.kind === "repaid") out.stats.repaid_total -= ev.amount;
+      return false;
+    });
+  }
   out.person.owed_to_me = zero(out.person.owed_to_me + x.owed);
   out.person.i_owe = zero(out.person.i_owe + x.iowe);
   out.stats.open_amount = out.person.owed_to_me;
@@ -450,11 +551,104 @@ export async function entityCreate(entity, path, body, obj, { label = "", client
   }
   return obj;
 }
+/** Очередь, оставшаяся от v61: правка/удаление записи по её временному id (`PATCH/DELETE operations/-N`, ядро ответило
+ *  404 — запись «висит» ошибкой). v61 не запоминал «временный id записи → настоящий». Чиним при старте:
+ *  1) создание записи, ещё ждущее в очереди, получает `temps` из наложения (настоящий id запомнится при отправке);
+ *  2) правка/удаление: настоящий id — из `budget_idmap`, иначе по `client_id` записи (он есть в наложении v61) среди
+ *     операций сервера; нашёлся — запоминаем и отправляем снова; сервер точно ответил, что такой записи нет, — убираем из
+ *     очереди с одной подсказкой; сервер недоступен — не трогаем, попробуем при следующем открытии. */
+async function healTempOps(items) {
+  const bid = api.currentBudget() || "";
+  const opRefs = it => api.tempRefs(it).filter(u => u.field === "operation_id").map(u => u.tmp);
+  const tempsOf = it => [it.temp, ...(it.temps ? Object.values(it.temps) : [])].filter(v => Number.isInteger(v) && v < 0);
+  // 1) создания v61 без temps
+  for (const it of items) {
+    if (it.temps || it.method !== "POST" || !/^(operations|templates\/\d+\/use)$/.test(String(it.path))) continue;
+    const e = OV.find(x => x.kind === "op_create" && x.key === it.key);
+    if (!e || !(e.data?.op?.id < 0)) continue;
+    const extra = e.data.extra || [];
+    const temps = { op: e.data.op.id, fee: extra.find(o => o?.is_fee)?.id, to: extra.find(o => o && !o.is_fee)?.id };
+    await api.patchItem(it.key, x => { x.temps = temps; });
+    it.temps = temps;
+  }
+  let fixed = 0, dropped = 0;
+  const revive = key => api.patchItem(key, x => { x.state = "pending"; x.error = null; x.tries = 0; x.next_at = 0; x.rebases = 0; });
+  // соответствие уже есть в budget_idmap: путь подменится при отправке — снимаем ошибку 404 прошлой версии
+  for (const it of items) {
+    if (it.state !== "pending" && /(^|\/)operations\/-\d+/.test(String(it.path)) && !opRefs(it).length) {
+      await revive(it.key); fixed++;
+      const ov = OV.find(x => x.key === it.key); if (ov) { ov.pending = true; ov.error = null; }
+    }
+  }
+  const orphans = items.filter(it => opRefs(it).length && (it.budget || "") === bid);
+  if (!orphans.length) { if (fixed) save(); return { fixed, dropped }; }
+  // настоящие операции по client_id: всё, что менялось с самой ранней из этих записей очереди (с запасом в 3 дня)
+  let byCid = null;
+  const since = new Date(Math.min(...orphans.map(it => Date.parse(it.created_at) || Date.now())) - 3 * 864e5).toISOString();
+  const lookup = async () => {
+    if (byCid) return byCid;
+    const m = new Map();
+    let cursor = null;
+    for (let page = 0; page < 10; page++) {
+      // только живой ответ сервера (apiGet без сети отдал бы кэш — по нему нельзя решать, что записи нет)
+      const qs = new URLSearchParams({ updated_since: since, include_deleted: "true", limit: "500", ...(cursor ? { cursor } : {}) });
+      const r = await api.apiDirect("GET", `operations?${qs}`);
+      for (const o of r?.items || []) if (o.client_id) m.set(o.client_id, o);
+      cursor = r?.next_cursor; if (!cursor) break;
+    }
+    return (byCid = m);
+  };
+  for (const it of orphans) {
+    const tmps = opRefs(it);
+    // создание этой записи ещё в очереди — правка просто ждёт его (ошибку прошлой версии снимаем)
+    if (items.some(x => x.key !== it.key && tempsOf(x).some(t => tmps.includes(t)))) {
+      if (it.state !== "pending") { await revive(it.key); fixed++; }
+      continue;
+    }
+    // client_id записи: из наложения правки/удаления v61 или из наложения самого создания
+    const own = OV.find(x => x.key === it.key);
+    const born = OV.find(x => x.kind === "op_create" && tmps.includes(x.data?.op?.id));
+    const cid = own?.data?.client_id || born?.data?.op?.client_id || born?.key;
+    let real = null;
+    if (cid) {
+      try { real = (await lookup()).get(cid) || null; } catch { continue; } // нет связи — до следующего открытия
+    }
+    // удаление уже удалённой — цель достигнута, убираем молча
+    if (real?.deleted_at && it.method === "DELETE") {
+      if (await api.dequeue(it.key)) OV = OV.filter(x => x.key !== it.key);
+      continue;
+    }
+    if (real && (!real.deleted_at || /\/restore$/.test(String(it.path)))) {
+      for (const t of tmps) api.rememberId(t, real.id, it.budget || "");
+      if (!api.tempRefs(it).some(u => u.field === "operation_id")) {
+        await revive(it.key); fixed++;
+        if (own?.data) { own.data.id = real.id; own.pending = true; own.error = null; }
+        continue;
+      }
+    }
+    // записи нет на сервере (не дошла или уже удалена) — применять нечего: убираем из очереди
+    if (await api.dequeue(it.key)) {
+      dropped++;
+      OV = OV.filter(x => x.key !== it.key);
+    }
+  }
+  save();
+  if (dropped) {
+    toast(`Убрал из очереди ${dropped} ${plural(dropped, "правку", "правки", "правок")} старой версии: записи, к которой ${dropped === 1 ? "она относилась" : "они относились"}, нет на сервере. Проверьте ленту и внесите заново, если нужно`, { timeout: 9000 });
+  }
+  return { fixed, dropped };
+}
+
 /** Самопочинка: записи, застрявшие со временным id (до этой правки они уходили с person_id < 0 и отклонялись). */
 export async function healTempRefs() {
   if (api.isMock()) return 0;
-  const items = await api.queueItems();
-  const stuck = items.filter(it => api.tempRefs(it).length);
+  let items = await api.queueItems();
+  // правки/удаления записей по временному id из очереди v61 — до остальной починки (свой тост)
+  if (items.some(it => /(^|\/)operations\/-\d+/.test(String(it.path)) || (!it.temps && it.method === "POST"))) {
+    await healTempOps(items).catch(() => {});
+    items = await api.queueItems();
+  }
+  const stuck = items.filter(it => api.tempRefs(it).some(u => u.field !== "operation_id"));
   if (!stuck.length) return 0;
   await loadMeta({ fresh: true }).catch(() => {});
   const uniq = (pool, name) => {

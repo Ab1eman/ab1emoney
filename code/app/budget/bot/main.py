@@ -132,7 +132,7 @@ async def poll(config: Config, hub, *, handle_signals: bool = False) -> None:
     try:
         log.info("бот запущен (long polling)")
         await _poll_until_stopped(dp, bot, handle_signals=handle_signals,
-                                  allowed_updates=["message", "callback_query"])
+                                  allowed_updates=["message", "edited_message", "callback_query"])
     finally:
         for task in background:
             task.cancel()

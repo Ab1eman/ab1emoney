@@ -24,6 +24,19 @@ def token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+# В-3 (решение мозга 2026-12-06): архив человека отзывает его ссылки навсегда — возврат из архива их не оживляет.
+# Ссылка мертва, если человек сейчас в архиве ИЛИ уходил в архив после её создания (по журналу правок people).
+# Так верно даже для правки, сделанной до этого кода и без вызова revoke_for_person.
+# «После создания» — по номеру строки журнала (время в журнале с точностью до секунды), без строки о создании
+# (ссылки, перенесённые без журнала) — по времени.
+ARCHIVED_SINCE = ("EXISTS (SELECT 1 FROM audit_log a WHERE a.entity='people' AND a.entity_id=l.person_id "
+                  "AND a.action='update' AND json_extract(a.diff, '$.is_archived[1]') IN (1, 'true') "
+                  "AND a.id > coalesce((SELECT max(c.id) FROM audit_log c WHERE c.entity='share_links' "
+                  "AND c.entity_id=l.id AND c.action='create'), "
+                  "(SELECT coalesce(max(b.id), 0) FROM audit_log b WHERE b.ts < l.created_at)))")
+LIVE = f"l.revoked_at IS NULL AND l.expires_at>? AND p.is_archived=0 AND NOT {ARCHIVED_SINCE}"
+
+
 # ------------------------------------------------------------------ владелец
 def _out(row: dict, token: str | None = None) -> dict:
     return {"id": row["id"], "token": token, "path": f"s/{token}" if token else None, "note": row["note"],
@@ -35,12 +48,23 @@ def new_token() -> str:
     return secrets.token_urlsafe(32)
 
 
+def refuse_not_a_debtor(conn: sqlite3.Connection, person_id: int) -> None:
+    """T4-8: страница должника — только про его долг мне. Человеку, которому должен я, а сам он мне ничего не должен,
+    ссылка не выдаётся: страница показала бы пустой «0», а «я должен» на ней не показывается намеренно (PUBLIC_KINDS).
+    Человеку без событий долга ссылку дать можно (заводят заранее, до займа) — страница честно «долга нет»."""
+    owed_to_me, i_owe = debts.owed(conn, person_id)
+    if owed_to_me <= 0 and i_owe > 0:
+        raise common.invalid({"person_id": "это ты должен этому человеку — страница должника показывает только "
+                                           "его долг тебе"})
+
+
 def create(conn: sqlite3.Connection, person_id: int, days: int, note: str | None, actor: str,
            token: str | None = None) -> dict:
     """token — заранее созданный (маршрут сначала записывает его хэш в core.share_routes, accounts.md §3.5)."""
     person = people.get(conn, person_id)
     if person["is_archived"]:
         raise common.invalid({"person_id": "человек в архиве"})
+    refuse_not_a_debtor(conn, person_id)
     token = token or new_token()
     created = timeutil.now()
     ident = common.insert(conn, "share_links", {
@@ -52,9 +76,19 @@ def create(conn: sqlite3.Connection, person_id: int, days: int, note: str | None
 
 def active(conn: sqlite3.Connection, person_id: int) -> list[dict]:
     people.get(conn, person_id)
-    rows = common.rows(conn, "SELECT * FROM share_links WHERE person_id=? AND revoked_at IS NULL AND expires_at>? "
-                             "ORDER BY id DESC", (person_id, timeutil.now_ts()))
+    rows = common.rows(conn, f"SELECT l.* FROM share_links l JOIN people p ON p.id=l.person_id WHERE l.person_id=? "
+                             f"AND {LIVE} ORDER BY l.id DESC", (person_id, timeutil.now_ts()))
     return [_out(r) for r in rows]
+
+
+def revoke_for_person(conn: sqlite3.Connection, person_id: int, actor: str) -> int:
+    """Человек ушёл в архив — отозвать все его действующие ссылки (В-3). Вызывает people.patch (зона FM);
+    без вызова ссылки всё равно мертвы по ARCHIVED_SINCE, этот вызов лишь ставит revoked_at явно."""
+    rows = common.rows(conn, "SELECT id FROM share_links WHERE person_id=? AND revoked_at IS NULL", (person_id,))
+    for r in rows:
+        common.update(conn, "share_links", r["id"], {"revoked_at": timeutil.now_ts()})
+        common.audit(conn, actor, "share_links", r["id"], "delete", {"reason": [None, "archived"]})
+    return len(rows)
 
 
 def revoke(conn: sqlite3.Connection, ident: int, actor: str) -> None:
@@ -67,12 +101,12 @@ def revoke(conn: sqlite3.Connection, ident: int, actor: str) -> None:
 
 # ------------------------------------------------------------------ должник
 def find(conn: sqlite3.Connection, token: str) -> dict | None:
-    """Действующая ссылка по токену. Неизвестная, отозванная, просроченная, на человека в архиве — None."""
+    """Действующая ссылка по токену. Неизвестная, отозванная, просроченная, на человека, который в архиве или
+    побывал в нём после выдачи ссылки (В-3), — None."""
     if not TOKEN_RE.fullmatch(token):
         return None
-    return common.row(conn, "SELECT l.* FROM share_links l JOIN people p ON p.id=l.person_id WHERE l.token_hash=? "
-                            "AND l.revoked_at IS NULL AND l.expires_at>? AND p.is_archived=0",
-                      (token_hash(token), timeutil.now_ts()))
+    return common.row(conn, f"SELECT l.* FROM share_links l JOIN people p ON p.id=l.person_id WHERE l.token_hash=? "
+                            f"AND {LIVE}", (token_hash(token), timeutil.now_ts()))
 
 
 def mark_opened(conn: sqlite3.Connection, ident: int) -> None:

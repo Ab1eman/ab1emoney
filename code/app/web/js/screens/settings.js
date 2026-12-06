@@ -8,7 +8,7 @@ import { topbar, accIcon } from "./common.js";
 import { tg } from "../tg.js";
 import { applyThemePref, swInfo, applyUpdate } from "../app.js";
 import { BUILD } from "../version.js";
-import { accountsOn, isAdmin, readOnly, switcherRow, applyMe, onMeChange, canRenameBudget, budgetName } from "../accounts.js";
+import { accountsOn, isAdmin, readOnly, switcherRow, applyMe, onMeChange, canRenameBudget, budgetName, refreshMe, loginErrText } from "../accounts.js";
 
 const errText = e => (e?.details?.fields ? Object.values(e.details.fields)[0] : "") || e?.message || "Не получилось";
 
@@ -42,7 +42,7 @@ export async function mount(el, params, ctx) {
         ${switcherRow()}
         ${isAdmin() ? row({ lead: html`<span class="more-ico">${ico("shield", { size: 20 })}</span>`, title: "Доступ", sub: "люди, кто что видит, приглашения, журнал", act: "access", chevron: true }) : ""}
         ${rem ? row({ lead: html`<span class="more-ico">${ico("bell", { size: 20 })}</span>`, title: "Напоминания в боте", sub: rem.enabled ? `в ${rem.time} · ${[rem.promises && "обещания", rem.incomes && "доходы", rem.obligations && "платежи", rem.credit && "кредитка"].filter(Boolean).join(", ") || "ничего не выбрано"}` : "выключены", act: "reminders", chevron: true }) : ""}
-        ${row({ lead: html`<span class="more-ico">${ico("monitor", { size: 20 })}</span>`, title: "Вход с другого устройства", sub: "одноразовая ссылка: Телеграм или браузер на компьютере", act: "me-link", chevron: true })}
+        ${row({ lead: html`<span class="more-ico">${ico("monitor", { size: 20 })}</span>`, title: "Вход с другого устройства", sub: linkSub(), act: "me-link", chevron: true })}
       </div>` : ""}
       ${own ? html`
       <div class="sec-title"><span>Курс доллара</span></div>
@@ -114,9 +114,9 @@ export async function mount(el, params, ctx) {
     const a = b.dataset.act;
     const s = set();
     if (a === "digest") { await patchSettings({ digest: { ...s.digest, enabled: true, period: b.dataset.val } }); draw(); }
-    if (a === "avg") { const v = await promptSheet({ title: "Окно средних трат", label: "Сколько последних полных месяцев брать (1–12)", value: String(s.avg_window_months), inputmode: "numeric" }); const n = Number(v); if (n >= 1 && n <= 12) { await patchSettings({ avg_window_months: n }); draw(); } }
-    if (a === "thr") { const v = await promptSheet({ title: "Крупная трата", label: "От скольки сом трата не входит в средние", value: toInput(s.avg_one_off_threshold) }); const n = parseAmount(v); if (n) { await patchSettings({ avg_one_off_threshold: n }); draw(); } }
-    if (a === "overdue") { const v = await promptSheet({ title: "Просрочка", label: "Через сколько дней без обещания долг считать просроченным (7–365)", value: String(s.overdue_days), inputmode: "numeric" }); const n = Number(v); if (n >= 7 && n <= 365) { await patchSettings({ overdue_days: n }); draw(); } }
+    if (a === "avg") { const v = await promptSheet({ roOk: true, title: "Окно средних трат", label: "Сколько последних полных месяцев брать (1–12)", value: String(s.avg_window_months), inputmode: "numeric" }); const n = Number(v); if (n >= 1 && n <= 12) { await patchSettings({ avg_window_months: n }); draw(); } }
+    if (a === "thr") { const v = await promptSheet({ roOk: true, title: "Крупная трата", label: "От скольки сом трата не входит в средние", value: toInput(s.avg_one_off_threshold) }); const n = parseAmount(v); if (n) { await patchSettings({ avg_one_off_threshold: n }); draw(); } }
+    if (a === "overdue") { const v = await promptSheet({ roOk: true, title: "Просрочка", label: "Через сколько дней без обещания долг считать просроченным (7–365)", value: String(s.overdue_days), inputmode: "numeric" }); const n = Number(v); if (n >= 7 && n <= 365) { await patchSettings({ overdue_days: n }); draw(); } }
     if (a === "rate") ctx.go("#/onhand");
     if (a === "telegram") ctx.go("#/telegram");
     if (a === "setup") { localStorage.removeItem("setup_skipped"); ctx.go("#/setup"); }
@@ -124,7 +124,7 @@ export async function mount(el, params, ctx) {
     if (a === "categories") ctx.go("#/categories");
     if (a === "access") ctx.go("#/access");
     if (a === "me-name") {
-      const name = await promptSheet({ title: "Моё имя", label: "Как тебя видят в «Доступе» и журнале", value: S.me?.user?.name || "", inputmode: "text", maxlength: 60, hint: "Имя одно на весь аккаунт: меняется везде сразу — в «Доступе», в журнале, в боте и у тех, кто смотрит твой бюджет." });
+      const name = await promptSheet({ roOk: true, title: "Моё имя", label: "Как тебя видят в «Доступе» и журнале", value: S.me?.user?.name || "", inputmode: "text", maxlength: 60, hint: "Имя одно на весь аккаунт: меняется везде сразу — в «Доступе», в журнале, в боте и у тех, кто смотрит твой бюджет." });
       if (name === null) return;
       const v = name.split(/\s+/).filter(Boolean).join(" ");
       if (!v) { toast("Имя не может быть пустым", { kind: "err" }); return; }
@@ -134,7 +134,7 @@ export async function mount(el, params, ctx) {
     }
     if (a === "budget-name") {
       if (!canRenameBudget() || !S.budget) return;
-      const name = await promptSheet({ title: "Название бюджета", label: "Как называется этот бюджет (до 60 знаков)", value: budgetName(), inputmode: "text", maxlength: 60, hint: "Видно в переключателе бюджетов, в «Доступе», в приглашениях и в боте — у всех, у кого есть доступ." });
+      const name = await promptSheet({ roOk: true, title: "Название бюджета", label: "Как называется этот бюджет (до 60 знаков)", value: budgetName(), inputmode: "text", maxlength: 60, hint: "Видно в переключателе бюджетов, в «Доступе», в приглашениях и в боте — у всех, у кого есть доступ." });
       if (name === null) return;
       const v = name.split(/\s+/).filter(Boolean).join(" ");
       if (!v) { toast("Название не может быть пустым", { kind: "err" }); return; }
@@ -152,13 +152,13 @@ export async function mount(el, params, ctx) {
     if (a === "queue") document.dispatchEvent(new CustomEvent("budget:queue"));
     if (a === "refresh") { invalidate(); await loadMeta({ fresh: true }); toast("Обновил"); draw(); }
     if (a === "mock-reset") {
-      if (!(await confirmSheet({ title: "Сбросить моки?", text: "Удалятся записи, сделанные на моках, очередь и кэш. Реальные данные не трогаются.", ok: "Сбросить", danger: true }))) return;
+      if (!(await confirmSheet({ roOk: true, title: "Сбросить моки?", text: "Удалятся записи, сделанные на моках, очередь и кэш. Реальные данные не трогаются.", ok: "Сбросить", danger: true }))) return;
       await resetMockState(); clearOverlay(); toast("Сбросил"); draw();
     }
   });
 
   function accSheet(a) {
-    const s = openSheet({
+    const s = openSheet({ roOk: true,
       title: a.name,
       body: html`<label class="field"><span class="field-label">${a.kind === "credit_card" ? "Сколько использовано сейчас, сом" : `Сколько на счёте сейчас, ${a.currency === "USD" ? "$" : "сом"}`}</span>
           <input class="input input-lg" name="bal" inputmode="decimal" value="${toInput(a.kind === "credit_card" ? a.credit_used : a.balance)}"></label>
@@ -203,7 +203,7 @@ export async function mount(el, params, ctx) {
   }
   // Пароль зашифрованной копии (§ п. 7): поле только на запись, значение не показывается и не хранится в браузере
   function backupPwSheet() {
-    const s = openSheet({
+    const s = openSheet({ roOk: true,
       title: "Пароль копии в бот",
       body: html`<p class="sheet-text">Раз в неделю бот присылает копию базы, зашифрованную этим паролем. Без пароля копию не открыть — запиши его надёжно: восстановить его нельзя.</p>
         ${bpw.set ? html`<div class="note info">${ico("lock", { size: 18 })}<span>Пароль задан${bpw.changed_at ? ` · изменён ${fmtDate(bpw.changed_at.slice(0, 10))}` : ""}. Новый заменит его.</span></div>` : ""}
@@ -220,7 +220,7 @@ export async function mount(el, params, ctx) {
       catch (e) { toast(e?.details?.fields ? Object.values(e.details.fields)[0] : e.message || "Не получилось", { kind: "err" }); }
     };
     s.body.querySelector("[data-del]")?.addEventListener("click", async () => {
-      if (!(await confirmSheet({ title: "Удалить пароль копии?", text: "Зашифрованная копия в бот перестанет приходить, пока не задашь новый.", ok: "Удалить", danger: true }))) return;
+      if (!(await confirmSheet({ roOk: true, title: "Удалить пароль копии?", text: "Зашифрованная копия в бот перестанет приходить, пока не задашь новый.", ok: "Удалить", danger: true }))) return;
       try { await apiDirect("DELETE", "settings/backup-password"); bpw = { set: false, changed_at: null }; toast("Пароль удалён"); s.close(); draw(); }
       catch (e) { toast(e.message || "Не получилось", { kind: "err" }); }
     });
@@ -231,7 +231,7 @@ export async function mount(el, params, ctx) {
     const KINDS = [["promises", "Обещания должников", "кто обещал вернуть сегодня или просрочил"], ["incomes", "Ожидаемые доходы", "начало и конец окна зарплаты/выплаты"],
       ["obligations", "Обязательные платежи", "подписки и платежи в день списания"], ["credit", "Кредитка", "погасить кредитку, лимит"],
       ["month_report", "Отчёт за месяц", "Excel в бот 1-го числа"], ["weekly_backup", "Копия раз в неделю", "зашифрованная копия базы в бот"], ["repeat_hint", "«Как вчера» утром", "кнопка повторить привычную трату"]];
-    const s = openSheet({
+    const s = openSheet({ roOk: true,
       title: "Напоминания в боте", full: true,
       body: html`${toggle("enabled", st.enabled, { label: "Напоминать", sub: "бот пишет раз в день в выбранное время" })}
         <label class="field"><span class="field-label">Во сколько</span><input class="input" type="time" name="time" value="${st.time || "09:00"}"></label>
@@ -253,16 +253,49 @@ export async function mount(el, params, ctx) {
       catch (e) { toast(e?.details?.fields ? Object.values(e.details.fields)[0] : e.message || "Не получилось", { kind: "err" }); }
     };
   }
-  // «Вход с компьютера»: одноразовая ссылка для браузера — почту подтверждает Cloudflare Access (§2.3)
+  // «Вход с другого устройства» (FA, T3-8): ссылка добавляет только недостающий вход; заменить вход — отдельно,
+  // с подтверждением. Что можно — user.link_options из GET /me; на старом ядре его нет — как раньше
+  const LOGIN = { tg: "Телеграм", email: "почту", any: "вход" };
+  function linkSub() {
+    const o = S.me?.user?.link_options;
+    if (!o) return "одноразовая ссылка: Телеграм или браузер на компьютере";
+    if (o.add) return `одноразовая ссылка — добавить ${LOGIN[o.add] || "вход"}`;
+    return o.replace?.length ? "почта и Телеграм привязаны · заменить вход" : "почта и Телеграм уже привязаны";  // replace=[] — вход моложе 72 ч (FA T3-R1) или админ
+  }
   async function linkSheet() {
     if (isMock()) { toast("На моках ссылки нет — нужно ядро", { kind: "err" }); return; }
+    const o = S.me?.user?.link_options;
+    if (o && !o.add && !o.replace?.length) { toast(isAdmin() ? "Почта и Телеграм уже привязаны — добавлять нечего" : "Почта и Телеграм уже привязаны. Заменить вход можно со входа, которым пользуешься дольше 3 дней", { timeout: 4500 }); return; }
+    if (o && (!o.add || o.replace?.length)) {
+      // есть замена — сначала спросить, что сделать
+      const how = await new Promise(res => {
+        let done = false;
+        const s = openSheet({ roOk: true, title: "Вход с другого устройства",
+          body: html`<div class="btn-col">
+            ${o.add ? html`<button class="btn btn-primary btn-lg btn-block" data-h="add">Добавить ${LOGIN[o.add] || "вход"}</button>` : ""}
+            ${(o.replace || []).map(k => html`<button class="btn btn-ghost btn-lg btn-block" data-h="${k}">Заменить ${LOGIN[k] || k}…</button>`)}</div>`,
+          onClose: () => { if (!done) res(null); } });
+        s.body.querySelectorAll("[data-h]").forEach(b => { b.onclick = () => { done = true; res(b.dataset.h); s.close(); }; });
+      });
+      if (!how) return;
+      if (how !== "add") {
+        const ok = await confirmSheet({ roOk: true, title: `Заменить ${LOGIN[how] || "вход"}?`, danger: true, ok: "Заменить",
+          text: `Ссылка действует час. Когда по ней войдут, прежний вход (${how === "tg" ? "Телеграм" : "почта"}) перестанет работать.` });
+        if (!ok) return;
+        return showLinks({ replace: how });
+      }
+    }
+    return showLinks(null);
+  }
+  async function showLinks(body) {
     let r;
-    try { r = await apiDirect("POST", "me/link"); } catch (e) { toast(e.message || "Не получилось", { kind: "err", timeout: 4000 }); return; }
+    try { r = await apiDirect("POST", "me/link", body || undefined); }
+    catch (e) { toast(loginErrText(e), { kind: "err", timeout: 4500 }); if (e.status === 403) refreshMe(); return; } // FA T3-R1: login_too_new — замена со слишком нового входа
     const web = r?.links?.web || "", tgl = r?.links?.telegram || "";
     const box = (label, url, k) => html`<div class="field"><span class="field-label">${label}</span><div class="tg-url"><code>${url}</code><button class="icon-btn" data-copy="${k}" aria-label="Копировать">${ico("copy", { size: 18 })}</button></div></div>`;
-    const s = openSheet({
+    const s = openSheet({ roOk: true,
       title: "Вход с другого устройства",
-      body: html`<div class="note warn">${ico("alert", { size: 18 })}<span>Никому не пересылай: по этой ссылке входят в твой аккаунт — кто откроет, привяжет свой вход вместо твоего.</span></div>
+      body: html`<div class="note warn">${ico("alert", { size: 18 })}<span>Никому не пересылай: кто откроет эту ссылку — сможет входить в твой аккаунт.</span></div>
         <p class="sheet-text">Одноразовые ссылки, показываются один раз. Открой нужную сам, там, откуда хочешь входить.</p>
         ${tgl ? box("Через Телеграм — привяжет твой Телеграм (бот и Mini App)", tgl, "tg") : ""}
         ${web ? box("В браузере на компьютере — привяжет почту, которой входишь", web, "web") : ""}
@@ -273,7 +306,7 @@ export async function mount(el, params, ctx) {
   }
   function excelSheet() {
     const to = thisMonth(), from = addMonths(to, -5);
-    const s = openSheet({
+    const s = openSheet({ roOk: true,
       title: "Выгрузка в Excel",
       body: html`<div class="form-2"><label class="field"><span class="field-label">С месяца</span><input class="input" type="month" name="from" value="${from}"></label>
         <label class="field"><span class="field-label">По месяц</span><input class="input" type="month" name="to" value="${to}"></label></div>

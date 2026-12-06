@@ -35,11 +35,15 @@ def main(conn: sqlite3.Connection, draft: dict) -> InlineKeyboardMarkup:
     need = drafts.missing(parsed)
     first = need[0] if need else None
     cancel = _b("✗ Отмена", f"{pre}:no")
-    if first == "amount":
+    if first in ("amount", "bad_date"):
         return _markup([[cancel]])
     rows: list[list[InlineKeyboardButton]] = []
     if first == "type":
         rows.append([_b("Мне вернули", f"{pre}:typ:lb"), _b("Я вернул долг", f"{pre}:typ:md")])
+    elif first == "person_id" and parsed.get("new_person"):
+        # T5-4: такого человека нет — по умолчанию предлагаем завести, а не подсовываем посторонних
+        rows.append([_b(f"Новый: {parsed['new_person']}"[:60], f"{pre}:newp")])
+        rows.append([_b("Другой человек…", f"{pre}:ppls")])
     elif first == "person_id":
         rows += _grid([_b(p["display_name"], f"{pre}:ppl:{p['id']}") for p in drafts.person_choices(conn, parsed)])
     elif first == "account_id":
@@ -59,6 +63,11 @@ def main(conn: sqlite3.Connection, draft: dict) -> InlineKeyboardMarkup:
     if parsed["person_candidates"] or (parsed["type"] in drafts.CAN_HAVE_PERSON and parsed["person_id"]):
         edits.append(_b("Человек…", f"{pre}:ppls"))
     rows.append(edits)
+    if parsed.get("fee_possible") and parsed["amount"] is not None:
+        # переключатель «кредитные средства +3%» (п. 18): нажатие меняет выбор и запоминается
+        on = bool(parsed["fee"])
+        rows.append([_b("Кредитные средства: выключить" if on else "Кредитные средства: включить",
+                        f"{pre}:fee:{0 if on else 1}")])
     rows.append([cancel])
     return _markup(rows)
 

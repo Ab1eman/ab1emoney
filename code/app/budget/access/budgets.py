@@ -6,7 +6,7 @@ import sqlite3
 from dataclasses import dataclass
 
 from budget import timeutil
-from budget.access import core
+from budget.access import core, users
 from budget.access.registry import PUBLIC_ID_RE
 from budget.access.users import User
 from budget.errors import ApiError, ErrorCode
@@ -146,7 +146,7 @@ def create_row(conn: sqlite3.Connection, name: str, owner_id: int | None, create
                public_id: str | None = None) -> Budget:
     public_id = public_id or new_public_id()
     cur = conn.execute("INSERT INTO budgets (public_id, name, created_by, created_at) VALUES (?,?,?,?)",
-                       (public_id, (name or DEFAULT_NAME).strip()[:60] or DEFAULT_NAME, created_by, timeutil.now_ts()))
+                       (public_id, users.clean_name(name, DEFAULT_NAME), created_by, timeutil.now_ts()))
     budget_id = cur.lastrowid
     if owner_id is not None:
         conn.execute("INSERT INTO memberships (budget_id, user_id, role, granted_by, created_at) VALUES (?,?,?,?,?)",
@@ -157,7 +157,12 @@ def create_row(conn: sqlite3.Connection, name: str, owner_id: int | None, create
 
 
 def grant_view(conn: sqlite3.Connection, actor: User, budget: Budget, user_id: int, channel: str) -> int:
-    """Выдать просмотр (только админ, §4). Уже участник — тот же id, роль не меняется."""
+    """Выдать просмотр (только админ, §4). Уже участник — тот же id, роль не меняется.
+    Админу — нет (T3-3): он и так видит все бюджеты, а участие viewer выводило бы его просмотры из журнала."""
+    target = conn.execute("SELECT is_admin FROM users WHERE id=?", (user_id,)).fetchone()
+    if target is not None and target["is_admin"]:
+        raise ApiError(ErrorCode.VALIDATION_ERROR, "Проверь поля.",
+                       {"fields": {"user_id": "админ и так видит все бюджеты"}, "reason": "admin_sees_all"})
     existing = conn.execute("SELECT id, role FROM memberships WHERE budget_id=? AND user_id=?",
                             (budget.id, user_id)).fetchone()
     if existing:
@@ -183,11 +188,7 @@ def revoke(conn: sqlite3.Connection, actor: User, membership_id: int, channel: s
 
 
 def rename(conn: sqlite3.Connection, actor: User, budget: Budget, name: str, channel: str) -> None:
-    name = " ".join((name or "").split())
-    if not name:
-        raise ApiError(ErrorCode.VALIDATION_ERROR, "Проверь поля.", {"fields": {"name": "пустое название"}})
-    if len(name) > 60:
-        raise ApiError(ErrorCode.VALIDATION_ERROR, "Проверь поля.", {"fields": {"name": "не длиннее 60 знаков"}})
+    name = users.check_name(name, "название")          # без управляющих символов и RTL-override (T3-6)
     conn.execute("UPDATE budgets SET name=? WHERE id=?", (name, budget.id))
     core.audit(conn, actor.id, channel, "budget.rename", f"budget:{budget.public_id}")
 

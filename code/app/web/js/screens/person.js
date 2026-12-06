@@ -11,6 +11,7 @@ import { topbar, opRow, opSheet } from "./common.js";
 import { REL, debtSheet, promiseText } from "./people.js";
 import { stepLine, gauge } from "../charts.js";
 import { tg } from "../tg.js";
+import { readOnly } from "../accounts.js";
 
 const KIND = { lent: { t: "Дал", i: "arrowUp" }, repaid: { t: "Вернул", i: "arrowDown" }, borrowed: { t: "Я взял", i: "arrowDown" }, repaid_by_me: { t: "Я вернул", i: "arrowUp" }, forgiven: { t: "Простил", i: "sparkle" } };
 const REL_LABEL = { friend: "друг", family: "семья", partner: "близкий человек", colleague: "коллега", other: "другое" };
@@ -110,7 +111,8 @@ export async function mount(el, params, ctx) {
       <div class="sec-title"><span>Как пишется в выписках</span></div>
       <div class="card"><div class="chips wrap alias-chips">${p.aliases.map(a => chip(raw(`${escH(a.alias)} <span class="x">${ico("x", { size: 14 })}</span>`), { act: "alias-del", val: a.id }))}${chip(raw(`${ico("plus", { size: 14 })} добавить`), { act: "alias-add", cls: "dashed" })}</div>
         <p class="field-hint" style="margin:8px 0 0">Импорт узнаёт человека по этим написаниям. «ElQR», «CASH IN» и т.п. — обезличенные (свои переводы), их добавить нельзя.</p></div>
-      <div class="card" data-act="notes" role="button"><div class="card-head" style="margin-bottom:4px"><span class="card-title">Заметки</span>${ico("edit", { size: 16, cls: "muted" })}</div><div class="${p.notes ? "" : "muted"}" style="white-space:pre-wrap;font-size:14.5px">${p.notes || "Что важно помнить: где работает, когда получает зарплату…"}</div></div>
+      ${readOnly() ? (p.notes ? html`<div class="card"><div class="card-head" style="margin-bottom:4px"><span class="card-title">Заметки</span></div><div style="white-space:pre-wrap;font-size:14.5px">${p.notes}</div></div>` : "") /* T3-R3: в просмотре — без карандаша, пустую не показываем */
+      : html`<div class="card" data-act="notes" role="button"><div class="card-head" style="margin-bottom:4px"><span class="card-title">Заметки</span>${ico("edit", { size: 16, cls: "muted" })}</div><div class="${p.notes ? "" : "muted"}" style="white-space:pre-wrap;font-size:14.5px">${p.notes || "Что важно помнить: где работает, когда получает зарплату…"}</div></div>`}
       </div></div>
     </div>`;
   }
@@ -270,11 +272,11 @@ export async function mount(el, params, ctx) {
     const s = openSheet({
       title: `${k.t} ${money(e.amount)}`,
       body: html`<div class="card list flush">
-        ${row({ title: "Дата", side: fmtDate(e.date, { year: true }), cls: "no-lead" })}
-        ${row({ title: "Остаток после", side: e.balance_after != null ? money(e.balance_after) : "–", cls: "no-lead" })}
-        ${row({ title: "Откуда запись", side: ({ sheet: "лист «Долги и возвраты»", manual: "вручную", bot: "бот", import: "выписка", migration: "перенос" })[e.source] || e.source, cls: "no-lead" })}
-        ${e.includes_fee ? row({ title: "В сумме 3% кредитки", side: "да", cls: "no-lead" }) : ""}
-        ${row({ title: "Связанных операций", side: String(e.operation_ids?.length || 0), cls: "no-lead" })}</div>
+        ${row({ title: "Дата", side: fmtDate(e.date, { year: true }), cls: "no-lead kv-row" })}
+        ${row({ title: "Остаток после", side: e.balance_after != null ? money(e.balance_after) : "–", cls: "no-lead kv-row" })}
+        ${row({ title: "Откуда запись", side: ({ sheet: "лист «Долги и возвраты»", manual: "вручную", bot: "бот", import: "выписка", migration: "перенос" })[e.source] || e.source, cls: "no-lead kv-row" })}
+        ${e.includes_fee ? row({ title: "В сумме 3% кредитки", side: "да", cls: "no-lead kv-row" }) : ""}
+        ${row({ title: "Связанных операций", side: String(e.operation_ids?.length || 0), cls: "no-lead kv-row" })}</div>
         <label class="field"><span class="field-label">Комментарий</span><input class="input" name="c" value="${e.comment || ""}"></label>
         <div class="btn-row"><button class="btn btn-lg btn-danger-soft" data-del>${ico("trash", { size: 18 })} Удалить</button><button class="btn btn-lg btn-primary" data-ok>Сохранить</button></div>`,
     });
@@ -284,10 +286,30 @@ export async function mount(el, params, ctx) {
       e.comment = c; s.close(); draw();
     };
     s.body.querySelector("[data-del]").onclick = async () => {
-      if (!(await confirmSheet({ title: "Удалить запись долга?", text: "Сальдо пересчитается. Деньги на счетах не трогаются.", ok: "Удалить", danger: true }))) return;
-      if (e.id > 0) await apiSend("DELETE", `debts/events/${e.id}`, null, { label: "удалить событие долга" });
-      d.events = d.events.filter(x => x !== e); s.close(); toast("Удалил"); draw();
+      // T1-4 (FM): ядро по умолчанию удаляет и операции записи; ?keep_operations=true — оставить их, только отвязать
+      const nOps = e.operation_ids?.length || 0;
+      const how = nOps ? await delWithOpsSheet(nOps) : (await confirmSheet({ title: "Удалить запись долга?", text: "Сальдо пересчитается. Деньги на счетах не трогаются.", ok: "Удалить", danger: true })) && "plain";
+      if (!how) return;
+      if (e.id > 0) await apiSend("DELETE", `debts/events/${e.id}${how === "keep" ? "?keep_operations=true" : ""}`, null, { label: "удалить событие долга" });
+      d.events = d.events.filter(x => x !== e); s.close(); toast(how === "all" ? "Удалил запись и операцию" : "Удалил"); draw();
     };
+  }
+
+  /** удалить запись долга, к которой привязаны операции: вместе с ними («all») или оставить операции («keep») */
+  function delWithOpsSheet(n) {
+    return new Promise(res => {
+      let done = false;
+      const s = openSheet({
+        title: "Удалить запись долга?",
+        body: html`<p class="sheet-text">К записи ${n === 1 ? "привязана операция" : `привязано операций: ${n}`}. Удалить вместе с ней — остаток счёта вернётся как был. Оставить — операция останется в ленте, сальдо долга пересчитается.</p>
+          <div class="btn-col">
+            <button class="btn btn-danger btn-lg btn-block" data-h="all">Удалить вместе с операцией</button>
+            <button class="btn btn-ghost btn-lg btn-block" data-h="keep">Удалить, операцию оставить</button>
+          </div>`,
+        onClose: () => { if (!done) res(null); },
+      });
+      s.body.querySelectorAll("[data-h]").forEach(b => { b.onclick = () => { done = true; res(b.dataset.h); s.close(); }; });
+    });
   }
 
   const off = onChange(load);

@@ -124,6 +124,22 @@ function same(body, orig) {
   });
 }
 
+/** FM T4-4: доход уже записан (предупреждение income_maybe_received) — привязать эту запись к ожиданию, новую не создавать.
+ *  Отмена — только статус «ждём»: привязанная запись своя (из выписки или ручная), в корзину её не отправляем. */
+export async function linkReceived(i, opId, day, { onDone } = {}) {
+  if (!(await confirmSheet({ title: `«${i.title}» пришло?`, text: `Привяжу доход, записанный ${day || "раньше"}, к этому ожиданию — второй раз он в прогнозе не посчитается. Новую запись не создам.`, ok: "Да, пришло" }))) return;
+  const r = await entityPatch("expected_income", i.id, { status: "received", operation_id: opId }, { method: "POST", path: `incomes/${i.id}/receive`, body: { operation_id: opId }, label: `пришло: ${i.title}` });
+  invalidate("incomes", "forecast", "reports");
+  tg.haptic?.("success"); onDone?.();
+  toast("Отметил как пришло", { action: "Отменить", timeout: 6000, onAction: async () => {
+    try { await r?.done; } catch {}
+    const month = (i.window_from || i.date || todayStr()).slice(0, 7);
+    let fresh = i; try { fresh = (await apiGet("incomes", { month }, { fresh: true })).items?.find(x => x.id === i.id) || i; } catch {}
+    await entityPatch("expected_income", i.id, { status: "expected" }, { path: `incomes/${i.id}`, body: { version: fresh.version, status: "expected" }, label: `вернуть в ожидаемые: ${i.title}` });
+    invalidate("incomes", "forecast", "reports"); onDone?.();
+  } });
+}
+
 /** «Вернуть в ожидаемые»: статус — снова «ждём», запись дохода, созданную «пришло», — в корзину (её можно восстановить из ленты). */
 export async function unreceiveIncome(i, { onDone, ask = true } = {}) {
   const month = (i.window_from || i.date || todayStr()).slice(0, 7);

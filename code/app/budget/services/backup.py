@@ -1,6 +1,8 @@
-"""Резервная копия: zip = база (sqlite backup API) + фото + manifest.json (contract.md §5.2).
+"""Резервная копия: zip = база (sqlite backup API) + фото + personal.json бюджета + manifest.json (contract.md §5.2).
 
-Копии — личные данные, лежат только в DATA_DIR/backups.
+personal.json — личные правила разбора выписок бюджета (свои карты, «Азия», источники дохода): без него после
+восстановления следующая выписка размечается по-другому (T4-11). secrets.json (токен бота, пароль копии) в
+обычный zip НЕ входит. Копии — личные данные, лежат только в DATA_DIR/backups.
 """
 from __future__ import annotations
 
@@ -14,7 +16,7 @@ import zipfile
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from budget import __version__, timeutil
+from budget import __version__, scope, timeutil
 from budget.services import common
 
 log = logging.getLogger("budget.backup")
@@ -53,7 +55,15 @@ def path_for(backups_dir: Path, name: str) -> Path:
     return backups_dir / name
 
 
-def create(db, data_dir: Path, keep: int = 30) -> dict:
+def personal_file_of(data_dir: Path, personal: Path | None = None) -> Path:
+    """Где лежит personal.json бюджета: явно заданный → файл текущего бюджета (контекст) → в папке бюджета."""
+    if personal is not None:
+        return personal
+    ctx = scope.current()
+    return ctx.personal_path if ctx is not None else data_dir / "personal.json"
+
+
+def create(db, data_dir: Path, keep: int = 30, personal: Path | None = None) -> dict:
     """Копия на ходу: база не останавливается."""
     backups_dir = data_dir / "backups"
     backups_dir.mkdir(parents=True, exist_ok=True)
@@ -76,12 +86,16 @@ def create(db, data_dir: Path, keep: int = 30) -> dict:
             finally:
                 source.close()
                 target.close()
+            personal_path = personal_file_of(data_dir, personal)
+            has_personal = personal_path.is_file()
             manifest = {"app_version": __version__, "schema_version": version, "created_at": timeutil.now_ts(),
-                        "tables": counts}
+                        "tables": counts, "personal": has_personal}
             part = Path(tmp) / name
             with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED) as zf:
                 zf.write(copy, "budget.sqlite")
                 zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=1))
+                if has_personal:
+                    zf.write(personal_path, "personal.json")
                 photos = data_dir / "photos"
                 if photos.is_dir():
                     for photo in sorted(photos.iterdir()):
@@ -110,10 +124,12 @@ def auto_if_stale(db, data_dir: Path, keep: int = 30, hours: int = 24) -> dict |
     return create(db, data_dir, keep)
 
 
-def restore(zip_path: Path, data_dir: Path) -> dict:
+def restore(zip_path: Path, data_dir: Path, personal: Path | None = None) -> dict:
     """Восстановить из копии. Вызывать только при остановленном сервере.
 
-    Текущая база и фото не удаляются, а переносятся в backups/before-restore-<время>/.
+    Текущая база, фото и personal.json не удаляются, а переносятся в backups/before-restore-<время>/.
+    personal.json из копии ложится туда, откуда бюджет его читает (`personal`, иначе файл бюджета из контекста,
+    иначе папка бюджета); в старой копии без него текущий personal.json остаётся как есть.
     """
     if not zip_path.is_file():
         raise RestoreError(f"нет файла {zip_path}")
@@ -125,6 +141,10 @@ def restore(zip_path: Path, data_dir: Path) -> dict:
             with zipfile.ZipFile(zip_path) as zf:
                 manifest = json.loads(zf.read("manifest.json"))
                 (stage / "budget.sqlite").write_bytes(zf.read("budget.sqlite"))
+                if "personal.json" in zf.namelist():
+                    stored = zf.read("personal.json")
+                    json.loads(stored)                 # битый файл не должен затереть рабочий
+                    (stage / "personal.json").write_bytes(stored)
                 for member in zf.namelist():
                     # только плоские имена внутри photos/: путь из архива наружу не выйдет
                     m = re.fullmatch(r"photos/([\w.-]+)", member)
@@ -148,4 +168,12 @@ def restore(zip_path: Path, data_dir: Path) -> dict:
                 shutil.move(str(current), str(saved / name))
         shutil.move(str(stage / "budget.sqlite"), str(data_dir / "budget.sqlite"))
         shutil.move(str(stage / "photos"), str(data_dir / "photos"))
-    return {"manifest": manifest, "previous": str(saved)}
+        restored_personal = False
+        if (stage / "personal.json").is_file():
+            target = personal_file_of(data_dir, personal)
+            if target.is_file():
+                shutil.copy2(target, saved / "personal.json")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(stage / "personal.json"), str(target))
+            restored_personal = True
+    return {"manifest": manifest, "previous": str(saved), "personal_restored": restored_personal}

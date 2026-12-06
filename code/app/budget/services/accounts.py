@@ -15,6 +15,13 @@ def balance_at(conn: sqlite3.Connection, account_id: int, at: str | None = None)
     at = at or timeutil.now_ts()
     snap = common.row(conn, "SELECT ts, balance FROM account_snapshots WHERE account_id=? AND ts<=? "
                             "ORDER BY ts DESC, id DESC LIMIT 1", (account_id, at))
+    if not snap:     # T4-R2: момент раньше первого снимка — от снимка назад, а не сумма операций без начального
+        later = common.row(conn, "SELECT ts, balance FROM account_snapshots WHERE account_id=? AND ts>? "
+                                 "ORDER BY ts, id LIMIT 1", (account_id, at))
+        if later:
+            r = conn.execute("SELECT COALESCE(SUM(amount), 0) FROM operations WHERE account_id=? AND deleted_at IS NULL "
+                             "AND ts>? AND ts<=?", (account_id, at, later["ts"])).fetchone()
+            return later["balance"] - r[0], at
     since = snap["ts"] if snap else ""
     r = conn.execute("SELECT COALESCE(SUM(amount), 0), MAX(ts) FROM operations "
                      "WHERE account_id=? AND deleted_at IS NULL AND ts>? AND ts<=?", (account_id, since, at)).fetchone()

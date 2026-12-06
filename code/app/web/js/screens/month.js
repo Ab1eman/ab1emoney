@@ -5,7 +5,7 @@ import { html, raw, render, ico, amt, bar, badge, on, $, empty, skeletonHero, sk
 import { money, fmtMonth, fmtNum, addMonths, thisMonth, defaultMonth, pct, MONTHS_GEN, plural } from "../format.js";
 import { S, hasFeature, onStale } from "../store.js";
 import { apiGet } from "../api.js";
-import { topbar } from "./common.js";
+import { topbar, dropParam } from "./common.js";
 import { donut, barsIncomeExpense, lineDaily, kfmt } from "../charts.js";
 
 // Q идея 7: от миллиона в плитке — «2,6 млн», полная сумма — в подсказке (title)
@@ -29,6 +29,7 @@ export async function mount(el, params, ctx) {
   ms.sort();
   let month = params.month && ms.includes(params.month) ? params.month : defaultMonth();
   if (!ms.includes(month)) month = cur;
+  if (params.month && params.month !== month) dropParam("month"); // T6-7: месяца нет в данных — адрес не врёт
   const st = { sel: null, open: new Set() };
   let rep = null, prev = null, limits = [], err = null, tops = null, gp = null;
 
@@ -117,7 +118,7 @@ export async function mount(el, params, ctx) {
           <div class="donut-center">${sel ? html`<div class="k">${GROUP_EMOJI[sel.code] || ""} ${sel.name}</div><div class="v">${fmtNum(sel.total, { decimals: 0 })}</div><div class="s">${sel.share_pct}% · обычно ${fmtNum(sel.avg, { decimals: 0 })}</div>`
             : html`<div class="k">Всего</div><div class="v">${fmtNum(rep.real_expenses, { decimals: 0 })}</div><div class="s">${fmtMonth(month)}</div>`}</div></div>` : empty({ emoji: "🌱", title: "Расходов нет", text: "В этом месяце ещё ничего не потрачено." })}
       </div>
-      <div class="card list flush">${groups.map(g => {
+      ${groups.length ? html`<div class="card list flush">${groups.map(g => {
         const open = st.open.has(g.code) || st.sel === g.code;
         const pr = pg.get(g.code);
         const d = pr ? g.total - pr.total : null;
@@ -129,7 +130,7 @@ export async function mount(el, params, ctx) {
           </div>
           ${open ? html`<div class="grp-cats">${g.categories.filter(c => c.total).map(c => html`<a class="c" href="#/stats?c=${c.code}&month=${month}"><span>${catEmoji(c.code)} ${c.name} <span class="muted">· ${c.count}</span></span><b>${fmtNum(c.total)}</b></a>`)}
             ${g.limit ? html`<div class="c"><span>Лимит ${money(g.limit.limit)}</span><b class="${g.limit.state === "over" ? "neg" : ""}">${g.limit.pct}%</b></div>` : ""}</div>` : ""}`;
-      })}</div>
+      })}</div>` : ""}
       </div><div>
 
       <div class="card"><div class="card-head"><span class="card-title">Доход и расходы</span><span class="legend"><span><i style="background:var(--pos)"></i>доход</span><span><i style="background:var(--accent)"></i>расходы</span></span></div>
@@ -142,7 +143,7 @@ export async function mount(el, params, ctx) {
           <span class="amt ${l.state === "over" ? "neg" : ""}">${fmtNum(l.spent, { decimals: 0 })} <small>/ ${fmtNum(l.amount, { decimals: 0 })}</small></span></div>${bar(l.pct, { state: l.state })}
           ${l.state === "over" ? html`<div class="row-sub neg" style="margin-top:4px">сверх лимита на ${money(l.spent - l.amount, { round: true })}</div>` : ""}</div>`)}</div></div>` : ""}
       ${topList.length ? html`<div class="card"><div class="card-head"><span class="card-title">Топ-10 мест и людей</span><a class="link-btn" href="#/feed?month=${month}&view=place">все места</a></div>
-        <div class="form-grid" style="gap:10px">${topList.map((t, n) => html`<a href="${t.href}" style="color:inherit">
+        <div class="form-grid top-list" style="gap:0">${topList.map((t, n) => html`<a href="${t.href}" style="color:inherit">
           <div class="card-head" style="margin:0 0 4px;font-size:14.5px"><span><span class="muted">${n + 1}.</span> ${isNoName(t) ? html`<span class="muted">${t.merchant}</span>` : t.merchant} <span class="muted">· ${t.count}${isNoName(t) ? " · подпиши место в записи" : ""}</span></span><b class="num">${fmtNum(t.total, { decimals: 0 })}</b></div>
           ${bar((t.total / top) * 100, { state: "accent" })}</a>`)}</div></div>` : ""}
       ${rep.types?.length ? html`<div class="card"><div class="card-head"><span class="card-title">По типам операций</span></div>

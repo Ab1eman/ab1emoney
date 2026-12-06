@@ -28,14 +28,29 @@ def amount(minor: int, currency: str = "KGS", *, sign: bool = False) -> str:
 MAX_MESSAGE = 4000
 
 
+def _cut(line: str, limit: int) -> list[str]:
+    """Строка длиннее limit — режем по пробелам (слово целиком), совсем без пробелов — по длине (T5-17)."""
+    parts = []
+    while len(line) > limit:
+        at = line.rfind(" ", 1, limit + 1)
+        if at <= 0:
+            parts.append(line[:limit])
+            line = line[limit:]
+        else:
+            parts.append(line[:at])
+            line = line[at + 1:]
+    return parts + [line]
+
+
 def split_text(text: str, limit: int = MAX_MESSAGE) -> list[str]:
-    """Telegram не принимает сообщение длиннее ~4096 знаков: режем по строкам."""
+    """Telegram не принимает сообщение длиннее ~4096 знаков: режем по строкам, длинную строку — по словам."""
     parts, current = [], ""
-    for line in text.split("\n"):
-        if current and len(current) + len(line) + 1 > limit:
-            parts.append(current)
-            current = ""
-        current = f"{current}\n{line}" if current else line[:limit]
+    for raw in text.split("\n"):
+        for line in _cut(raw, limit):
+            if current and len(current) + len(line) + 1 > limit:
+                parts.append(current)
+                current = ""
+            current = f"{current}\n{line}" if current else line
     return parts + [current] if current else parts
 
 
@@ -46,3 +61,9 @@ def day(value: str) -> str:
 def month_title(month: str) -> str:
     year, number = timeutil.parse_month(month)
     return f"{timeutil.MONTHS_ACC[number - 1].capitalize()} {year}"
+
+
+def month_name(month: str) -> str:
+    """«ноябрь 2026» — внутри фразы («Отчёт за ноябрь 2026»), без заглавной."""
+    year, number = timeutil.parse_month(month)
+    return f"{timeutil.MONTHS_ACC[number - 1]} {year}"

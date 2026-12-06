@@ -11,8 +11,10 @@ from budget.services import rules
 router = APIRouter()
 
 
-@router.get("/rules", dependencies=[policy("read")])
+@router.get("/rules", dependencies=[policy("owner")])
 def list_rules(request: Request):
+    """Только владелец (T3-2): в правилах — как люди записаны в банке и номера счетов/карт, то, что от зрителя
+    скрыто у людей. Интерфейсу зрителя они не нужны (импорт и подсказки у него закрыты)."""
     return api.respond(S.Page[S.RuleOut], api.page(api.read(request, rules.list_out)))
 
 

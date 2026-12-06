@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 
 from .base import AliasDraft, Correction, ImportContext, OperationSnapshot, RuleDraft
-from .common import is_anonymous, is_person_like, norm_alias, similar
+from .common import ALWAYS_ASK_CATEGORY, is_anonymous, is_person_like, norm_alias, similar
 from .timewindow import TimeWindow, window_of
 
 LEARNED_PRIORITY = 10
@@ -57,6 +57,8 @@ def learn_from_correction(op: OperationSnapshot, new: Correction,
     counterparty = (op.counterparty or "").strip()
     if not counterparty or is_anonymous(counterparty, ctx.anonymous_counterparties):
         return None
+    if ALWAYS_ASK_CATEGORY.search(counterparty):
+        return None        # MTravel: категорию спрашиваем каждый раз, правилом не запоминаем
     type_changed = new.type is not None and new.type != op.type
     category_changed = new.category_id is not None and new.category_id != op.category_id
     person_changed = new.person_id is not None and new.person_id != op.person_id

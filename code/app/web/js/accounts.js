@@ -78,10 +78,42 @@ function repaintAccounts() {
 export const canRenameBudget = () => !!S.me && (S.role === "owner" || !!S.me.user?.is_admin);
 
 export const accountsOn = () => !!S.me;
-/** Бюджет только для просмотра (чужой по выдаче или просмотр админа): записи нет. */
-export const readOnly = () => !!S.me && S.role !== "owner";
+/** Бюджет только для просмотра (чужой по выдаче или просмотр админа): записи нет. Признак ядра (FA) —
+ *  user.can_write для current_budget; роль из списка бюджетов — тоже (что строже, то и действует). */
+export const readOnly = () => !!S.me && (S.role !== "owner"
+  || (S.me.user?.can_write === false && S.budget?.id != null && S.me.current_budget === S.budget.id));
 export const isAdmin = () => !!S.me?.user?.is_admin;
 export const budgetName = () => S.budget?.name || "Мой бюджет";
+
+/** FA (T3-8): к аккаунту привязан или заменён вход — плашка на всех экранах, пока не нажали «Понятно». */
+export function loginNotice() {
+  const n = S.me?.user?.login_notice;
+  if (!n) return "";
+  const what = (n.login === "tg" ? "Телеграм" : "почта") + (n.value ? ` ${n.value}` : "");
+  const when = n.at ? ` ${n.at.slice(8, 10)}.${n.at.slice(5, 7)} в ${n.at.slice(11, 16)}` : "";
+  // FA T3-R1: четыре вида плашки; «Понятно» — только если сервер разрешает закрыть с этого входа
+  const text = { replaced: `Вход в аккаунт заменён${when}: ${what}.`, replace_requested: `Запрошена замена входа${when}: ${what}.`,
+    replace_refused: `Кто-то пытался заменить вход${when}: ${what} — отказано.` }[n.action] || `К аккаунту привязан новый вход${when}: ${what}.`;
+  const more = n.count > 1 ? ` И ещё ${n.count - 1} о входе.` : "";
+  return html`<div class="note warn login-notice" role="status">${ico("alert", { size: 18 })}<span>${text}${more} Если это не ты — напиши администратору.</span>
+    ${n.can_dismiss ? html`<button type="button" class="link-btn ro-keep" data-login-ok>Понятно</button>` : html`<span class="login-hint">Подтверди с прежнего входа</span>`}</div>`;
+}
+/** FA T3-R1: понятный текст отказа по входам (код — в details.reason ответа 403). */
+const LOGIN_ERR = {
+  login_too_new: "Заменить вход можно с входа, привязанного больше 3 дней назад. Открой приложение там, где входил раньше.",
+  notice_needs_old_login: "Эту плашку закрывает прежний вход — открой приложение там, где входил раньше.",
+};
+export const loginErrText = e => LOGIN_ERR[e?.details?.reason] || LOGIN_ERR[e?.code] || e?.message || "Не получилось";
+document.addEventListener("click", async e => {
+  const b = e.target.closest?.("[data-login-ok]");
+  if (!b || b.disabled) return;
+  b.disabled = true;
+  try { await api.apiDirect("DELETE", "me/login-notice"); }
+  catch (err) { b.disabled = false; toast(loginErrText(err), { kind: "err", timeout: 4500 }); return; } // 403 notice_needs_old_login
+  document.querySelectorAll(".login-notice").forEach(x => x.remove());
+  if (S.me?.user) S.me.user.login_notice = null;
+  refreshMe(); // закрылись не все — оставшаяся плашка придёт с /me
+});
 
 /** Плашка над экраном в режиме просмотра (рисует topbar). */
 export function roBanner() {
@@ -101,7 +133,7 @@ export function sidebarSwitcher() {
 /** Выбор бюджета: список из GET /me; выбор — полная перезагрузка (никаких данных прошлого бюджета в памяти). */
 export function switchSheet() {
   const list = S.me?.budgets || [];
-  const s = openSheet({
+  const s = openSheet({ roOk: true,
     title: "Чей бюджет смотрю",
     body: html`<div class="card list sheet-list">${list.map(b => row({
       lead: html`<span class="more-ico">${ico(b.role === "owner" ? "wallet" : "eye", { size: 20 })}</span>`,

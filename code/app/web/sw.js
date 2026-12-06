@@ -6,7 +6,14 @@
 // (там SW активен, в отличие от iPhone) получал 401. Офлайн-копия данных — в IndexedDB (api.js), не здесь.
 // Моки (docs/fixtures, docs/examples) — сеть с запасным кэшем.
 // Записи (POST/PATCH/PUT/DELETE) НЕ трогаем: очередь — в api.js / IndexedDB.
-const VERSION = "budget-b3-v61"; // = BUILD в js/version.js
+const VERSION = "budget-b3-v62"; // = BUILD в js/version.js
+// Кэш — свой у каждой области: корень приложения и Mini App (/tg/) — два service worker на одном origin. Раньше у них было
+// одно имя кэша, а activate удалял «все чужие»: обновившийся первым стирал кэш второго (T6-11). Теперь имя с областью,
+// и activate трогает только свои старые кэши (и общие старого образца, без области).
+const SCOPE = new URL(self.registration.scope).pathname;
+const CACHE = `${VERSION}@${SCOPE}`, DATA = `${CACHE}-data`;
+const OLD_SHARED = /^budget-b3-v\d+(-data)?$/;
+const mine = k => OLD_SHARED.test(k) || k.endsWith(`@${SCOPE}`) || k.endsWith(`@${SCOPE}-data`);
 const SHELL = [
   "./", "index.html", "manifest.webmanifest", "styleguide.html",
   "css/app.css", "css/screens.css",
@@ -19,7 +26,7 @@ const SHELL = [
 self.addEventListener("install", e => {
   // первая установка — сразу в работу; обновление — ждёт, пока пользователь нажмёт «Обновить» (баннер в приложении)
   // переход со старых сборок (до v12 в приложении не было баннера) — тоже сразу, иначе вкладка жила бы на старой версии
-  e.waitUntil(caches.open(VERSION).then(c => Promise.all(SHELL.map(u => c.add(new Request(u, { cache: "reload" })).catch(() => null))))
+  e.waitUntil(caches.open(CACHE).then(c => Promise.all(SHELL.map(u => c.add(new Request(u, { cache: "reload" })).catch(() => null))))
     .then(() => caches.keys())
     .then(keys => {
       // до v45 SW терял заголовки API-запросов — такую версию заменяем сразу, без баннера «Обновить» (на экране ошибки входа его не видно)
@@ -28,7 +35,7 @@ self.addEventListener("install", e => {
     }));
 });
 self.addEventListener("activate", e => {
-  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== VERSION && k !== VERSION + "-data").map(k => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => mine(k) && k !== CACHE && k !== DATA).map(k => caches.delete(k)))).then(() => self.clients.claim()));
 });
 
 function timeout(ms) { return new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), ms)); }
@@ -43,7 +50,7 @@ async function networkFirst(req, cacheName, ms) {
   } catch (err) {
     const hit = await cache.match(req, { ignoreSearch: false });
     if (hit) return hit;
-    if (req.mode === "navigate") { const idx = await caches.match("index.html"); if (idx) return idx; }
+    if (req.mode === "navigate") { const idx = await cache.match("index.html") || await caches.match("index.html"); if (idx) return idx; }
     throw err;
   }
 }
@@ -58,10 +65,10 @@ self.addEventListener("fetch", e => {
   if (p.includes("/join/")) return; // приглашение: токен в адресе не должен попасть в кэш (ревью C1, B3-2)
   if (p.includes("/api/")) return; // API — мимо SW, запрос уходит как есть, с заголовками
   if (p.includes("/docs/fixtures/") || p.includes("/docs/examples/")) {
-    e.respondWith(networkFirst(req, VERSION + "-data", 0));
+    e.respondWith(networkFirst(req, DATA, 0));
     return;
   }
-  e.respondWith(networkFirst(req, VERSION, 3000));
+  e.respondWith(networkFirst(req, CACHE, 3000));
 });
 
 // «Обновить» из баннера → skipWaiting; Настройки спрашивают версию активного service worker

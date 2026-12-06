@@ -59,11 +59,25 @@ def _block(items: list[dict]) -> dict:
     return {"total": sum(i["amount_kgs"] for i in items if i["included"]), "items": items}
 
 
+def _received_outside(conn: sqlite3.Connection, e: dict) -> dict | None:
+    """T5-R1: операция «пришло» этого ожидания, если она легла на счёт, чей остаток в (а) не входит
+    (выключен из прогноза или в архиве; кредитка входит через долг). Тогда отметка «пришло» не убирает
+    деньги из «На руках»: было ожидание — стал полученный доход той же строкой, ровно один раз."""
+    if not e["operation_id"]:
+        return None
+    return common.row(conn, "SELECT o.amount, o.currency FROM operations o JOIN accounts a ON a.id=o.account_id "
+                            "WHERE o.id=? AND o.deleted_at IS NULL AND a.kind<>'credit_card' "
+                            "AND (a.in_forecast=0 OR a.is_archived=1)", (e["operation_id"],))
+
+
 def forecast(conn: sqlite3.Connection, month: str | None = None) -> dict:
     """ForecastOut. Ожидания из планов должны быть уже созданы (plan.create_plan_incomes)."""
     month = month or timeutil.current_month()
     today = timeutil.today()
     now = timeutil.now_ts()
+    past = month < timeutil.current_month()
+    # T4-13: прошедший месяц — остатки и кредитка на его конец, а не на сегодня
+    at = f"{timeutil.month_bounds(month)[1].isoformat()}T23:59:59+06:00" if past else now
     days_left = timeutil.days_left(month, today)
     rate = rates.effective(conn, today)
     warnings: list[dict] = []
@@ -72,9 +86,9 @@ def forecast(conn: sqlite3.Connection, month: str | None = None) -> dict:
         return money.convert(amount, currency, rates.rate_e4(conn, currency, today))
 
     accs = common.rows(conn, "SELECT * FROM accounts WHERE is_archived=0 ORDER BY sort, id")
-    balance_items, credit_items = [], []
+    balance_items, credit_items, excluded = [], [], []
     for acc in accs:
-        out = accounts.account_out(conn, acc, now)
+        out = accounts.account_out(conn, acc, at)
         if acc["kind"] == "credit_card":
             used = out["credit_used"]
             credit_items.append(_line(f"{acc['name']} — погасить целиком", used, acc["currency"],
@@ -82,15 +96,27 @@ def forecast(conn: sqlite3.Connection, month: str | None = None) -> dict:
         elif acc["in_forecast"]:
             balance_items.append(_line(acc["name"], out["balance"], acc["currency"], out["balance_kgs"], None,
                                        "balance", True, "account", acc["id"]))
+        else:
+            excluded.append(acc["name"])
+    # T4-2 (решение 9): выключенные счета — честная тихая строка, без призыва включить
+    if excluded and not balance_items:
+        balances_note = "Остатки счетов не учитываются"
+    elif excluded:
+        balances_note = "Не учитываются остатки: " + ", ".join(excluded)
+    else:
+        balances_note = None
 
     income_items = []
     for e in plan.income_rows(conn, month):
         if e["status"] == "cancelled":
             continue
         waiting = e["status"] == "expected"
-        income_items.append(_line(e["title"], e["amount"], e["currency"], plan.income_out(conn, e)["amount_kgs"],
-                                  e["window_from"], e["status"],
-                                  waiting and bool(e["include_in_forecast"]), "expected_income", e["id"]))
+        amount_kgs, included = plan.income_out(conn, e)["amount_kgs"], waiting and bool(e["include_in_forecast"])
+        got = _received_outside(conn, e) if e["status"] == "received" and e["include_in_forecast"] else None
+        if got:          # T5-R1: пришло на счёт вне (а) — деньги в прогноз идут этой строкой, не остатком
+            amount_kgs, included = kgs(got["amount"], got["currency"]), True
+        income_items.append(_line(e["title"], e["amount"], e["currency"], amount_kgs, e["window_from"], e["status"],
+                                  included, "expected_income", e["id"]))
 
     return_items = []
     left_to_expect: dict[int, int] = {}
@@ -162,6 +188,18 @@ def forecast(conn: sqlite3.Connection, month: str | None = None) -> dict:
     spendable = on_hand_a - saved - goals_need
     after_regular = on_hand_b - saved - goals_need
 
+    for e in plan.income_rows(conn, month):              # T4-4: деньги, похоже, уже записаны доходом
+        if e["status"] != "expected" or not e["include_in_forecast"]:
+            continue
+        op = plan.recorded_income_for(conn, e)
+        if op:
+            warnings.append({"code": "income_maybe_received", "ref": {"entity": "expected_income", "id": e["id"],
+                                                                         "operation_id": op["id"], "day": op["day"]},
+                             "text": f"«{e['title']}», похоже, уже пришло — запись {timeutil.ru_date(op['day'])}. "
+                                     f"Отметь «пришло», иначе эти деньги посчитаются дважды."})
+    if past:
+        warnings.append({"code": "past_month", "ref": None,
+                         "text": f"Прошедший месяц: остатки на {timeutil.ru_date(at)}, дней не осталось."})
     if rate["source"] == "manual":
         text = f"Курс $ ручной: {money.format_rate(rate['rate_e4'])} с {timeutil.ru_date(rate['date'])}."
         nbkr = rates.rates_out(conn, today)["nbkr"]
@@ -175,7 +213,8 @@ def forecast(conn: sqlite3.Connection, month: str | None = None) -> dict:
     def per_day(value: int) -> int:
         return value // days_left if days_left else 0
 
-    return {"month": month, "as_of": now, "days_left": days_left, "rate": rate, "balances": balances,
+    return {"month": month, "as_of": at, "days_left": days_left, "rate": rate, "balances": balances,
+            "balances_excluded": len(excluded), "balances_note": balances_note,
             "incomes": incomes, "returns": returns, "obligations": obligations, "credit_payoff": credit,
             "purchases": purchases, "on_hand_a": on_hand_a, "avg_spend": avg, "on_hand_b": on_hand_b,
             "saved": saved, "saved_source": saved_source, "goals": goals_need, "spendable": spendable,

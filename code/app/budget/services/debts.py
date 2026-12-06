@@ -24,7 +24,7 @@ def events_of(conn: sqlite3.Connection, person_id: int) -> list[dict]:
 
 def owed(conn: sqlite3.Connection, person_id: int) -> tuple[int, int]:
     bal = common.row(conn, "SELECT owed_to_me, i_owe FROM v_person_debt WHERE person_id=?", (person_id,))
-    return (bal["owed_to_me"], bal["i_owe"]) if bal else (0, 0)
+    return (people.dust_free(bal["owed_to_me"]), people.dust_free(bal["i_owe"])) if bal else (0, 0)
 
 
 def _op_ids(conn: sqlite3.Connection, event_ids: list[int]) -> dict[int, list[int]]:
@@ -106,6 +106,11 @@ def create_event(conn: sqlite3.Connection, data: dict, actor: str, config=None) 
     from budget.services import operations
 
     existing = common.row(conn, "SELECT * FROM debt_events WHERE client_id=?", (data["client_id"],))
+    if existing and existing["deleted_at"]:
+        # T5-1: удалённая запись не отдаётся повтором — тот же ключ заводит новую (и её операцию)
+        operations.free_deleted_client_id(conn, data["client_id"], "debt_events")
+        operations.free_deleted_client_id(conn, data["client_id"])
+        existing = None
     if existing:
         if (existing["person_id"], existing["kind"]) != (data["person_id"], str(data["kind"])):
             raise ApiError(ErrorCode.IDEMPOTENCY_CONFLICT, "Этот client_id уже использован для другой записи.",
@@ -116,6 +121,8 @@ def create_event(conn: sqlite3.Connection, data: dict, actor: str, config=None) 
 
     person = common.require_ref(conn, "people", data["person_id"], "person_id")
     kind = str(data["kind"])
+    if person["is_archived"] and kind in ("lent", "borrowed"):      # T1-16
+        raise common.invalid({"person_id": "человек в архиве — верни его из архива, чтобы записать займ"})
     entered = data["amount"]
     if entered <= 0:
         raise common.invalid({"amount": "сумма долга больше нуля"})
@@ -183,10 +190,14 @@ def _check_linkable(conn: sqlite3.Connection, op_id: int, event_id: int | None, 
     return op
 
 
+OP_TYPE_OF = {"lent": "loan_out", "repaid": "loan_back", "borrowed": "my_debt", "repaid_by_me": "my_debt"}
+
+
 def patch_event(conn: sqlite3.Connection, event_id: int, changes: dict, actor: str) -> dict:
     e = common.get_or_404(conn, "debt_events", event_id, "debt_event")
     if e["deleted_at"]:
         raise common.not_found("debt_event", event_id)
+    sync = changes.pop("sync_operation", True)
     version = changes.pop("version")
     if common.check_version(e, version, lambda: event_out(conn, event_id), changes):
         return event_out(conn, event_id)
@@ -209,14 +220,44 @@ def patch_event(conn: sqlite3.Connection, event_id: int, changes: dict, actor: s
                          (event_id, now, op_id))
     common.update(conn, "debt_events", event_id, changes, bump_version=True, touch=True)
     common.audit(conn, actor, "debt_events", event_id, "update", common.diff_of(e, changes))
+    if sync and op_ids is None and ("amount" in changes or "date" in changes):
+        _sync_operation(conn, e, changes, actor)
     return event_out(conn, event_id)
 
 
-def delete_event(conn: sqlite3.Connection, event_id: int, actor: str) -> None:
+def _sync_operation(conn: sqlite3.Connection, e: dict, changes: dict, actor: str) -> None:
+    """T1-12 (решение 5): правка суммы или даты записи долга меняет и её операцию — если она одна и того же
+    вида. Долг в сомах: на долларовом счёте сумма пересчитается, введённые сомы останутся точными."""
+    from budget.services import operations
+
+    ops = common.rows(conn, "SELECT * FROM operations WHERE debt_event_id=? AND deleted_at IS NULL", (e["id"],))
+    if len(ops) != 1 or ops[0]["type"] != OP_TYPE_OF[e["kind"]] or ops[0]["person_id"] != e["person_id"]:
+        return
+    op = ops[0]
+    body: dict = {"version": op["version"]}
+    if changes.get("amount") not in (None, e["amount"]) and changes["amount"] != abs(op["amount_kgs"]):
+        sign = -1 if e["kind"] in ("lent", "repaid_by_me") else 1
+        body.update(amount=sign * changes["amount"], currency="KGS")
+    if changes.get("date") not in (None, op["day"]):
+        body["ts"] = changes["date"] + op["ts"][10:]
+    if len(body) > 1:
+        operations.patch(conn, op["id"], body, actor)
+
+
+def delete_event(conn: sqlite3.Connection, event_id: int, actor: str, keep_operations: bool = False) -> None:
+    """T1-4: запись долга уходит вместе со своими деньгами — операции, привязанные к ней, удаляются
+    (keep_operations — оставить их, только отвязав)."""
+    from budget.services import operations
+
     e = common.get_or_404(conn, "debt_events", event_id, "debt_event")
     if e["deleted_at"]:
         raise common.not_found("debt_event", event_id)
+    linked = [r["id"] for r in common.rows(conn, "SELECT id FROM operations WHERE debt_event_id=? "
+                                                 "AND deleted_at IS NULL ORDER BY id", (event_id,))]
     delete_event_row(conn, event_id, actor)
+    if not keep_operations:
+        for op_id in linked:
+            operations.delete(conn, op_id, actor)
 
 
 # ------------------------------------------------------------------ обещания

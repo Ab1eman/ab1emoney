@@ -60,16 +60,47 @@ def actor_of(request: Request) -> str:
 
 
 PERSON_PRIVATE = {"phone": None, "telegram": None, "notes": None, "aliases": []}
+# В-2 (решение мозга 2026-12-06): обычный зритель не видит и свободных текстов владельца — комментарии записей и
+# событий долга, заметки обязательных/доходов/покупок/целей/мест, «как называю в тексте» у счетов, тексты обещаний
+VIEWER_PRIVATE = {"comment": None, "note": None, "text_aliases": []}
+PROMISE_PLAIN = "обещал вернуть"
+
+
+def _promise_title(data: dict) -> str | None:
+    """Строки прогноза и календаря из обещания: «Имя — <текст обещания>» / «Имя: <текст>» (services.forecast,
+    services.calendar_events) → без текста. None — это не строка обещания."""
+    ref = data.get("ref")
+    if not isinstance(ref, dict) or ref.get("entity") != "promise" or not isinstance(data.get("title"), str):
+        return None
+    sep = ": " if "kind" in data else " — "
+    return f"{data['title'].split(sep, 1)[0]}{sep}{PROMISE_PLAIN}"
 
 
 def _hide(data, contacts: bool):
     """Чужой бюджет на чтение (accounts.md §3.2): фото людей не отдаются никому, кроме владельца;
-    viewer (решение мозга по ревью C1) не получает и контакты людей — телефон, Telegram, заметки, алиасы.
-    Человек в ответе узнаётся по display_name (PersonOut, PersonShort, DebtRow); долги, история, рейтинг остаются."""
+    viewer (решение мозга по ревью C1) не получает и контакты людей — телефон, Telegram, заметки, алиасы,
+    а с В-2 — и тексты владельца (VIEWER_PRIVATE, тексты обещаний). Админ в чужом бюджете (contacts=False) видит
+    всё, кроме фото (В-1). Человек в ответе узнаётся по display_name (PersonOut, PersonShort, DebtRow);
+    долги, история, рейтинг остаются."""
     if isinstance(data, dict):
         person = contacts and "display_name" in data
-        return {k: (None if k == "photo_url" else PERSON_PRIVATE[k] if person and k in PERSON_PRIVATE
-                    else _hide(v, contacts)) for k, v in data.items()}
+        promise = contacts and "trigger" in data and "text" in data          # PromiseOut
+        title = _promise_title(data) if contacts else None
+        out = {}
+        for k, v in data.items():
+            if k == "photo_url":
+                out[k] = None
+            elif person and k in PERSON_PRIVATE:
+                out[k] = PERSON_PRIVATE[k]
+            elif contacts and k in VIEWER_PRIVATE:
+                out[k] = VIEWER_PRIVATE[k]
+            elif promise and k == "text":
+                out[k] = None
+            elif title is not None and k == "title":
+                out[k] = title
+            else:
+                out[k] = _hide(v, contacts)
+        return out
     if isinstance(data, list):
         return [_hide(v, contacts) for v in data]
     return data

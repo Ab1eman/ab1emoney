@@ -74,10 +74,10 @@ export async function mount(el, params, ctx) {
     const st = { kind: "debit_card", cur: "KGS" };
     const s = openSheet({
       title: "Новый счёт",
-      body: html`<label class="field"><span>Название</span><input class="input" data-n placeholder="Например: Карта банка, Кредитка, Копилка" maxlength="40"></label>
-        <div class="field"><span>Вид</span><div data-kinds></div></div>
-        <div class="field"><span>Валюта</span><div data-cur></div></div>
-        <label class="field"><span>Сколько на счёте сейчас</span><input class="input" data-b inputmode="decimal" placeholder="0"></label>
+      body: html`<label class="field"><span class="field-label">Название</span><input class="input" data-n placeholder="Например: Карта банка, Кредитка, Копилка" maxlength="40"></label>
+        <div class="field"><span class="field-label">Вид</span><div data-kinds class="kinds-grid"></div></div>
+        <div class="field"><span class="field-label">Валюта</span><div data-cur></div></div>
+        <label class="field"><span class="field-label">Сколько на счёте сейчас</span><input class="input" data-b inputmode="decimal" placeholder="0"></label>
         <div data-credit></div>
         <button class="btn btn-primary btn-block" data-ok>Добавить</button>`,
     });
@@ -85,9 +85,9 @@ export async function mount(el, params, ctx) {
       render(s.body.querySelector("[data-kinds]"), seg("kind", KINDS, st.kind));
       render(s.body.querySelector("[data-cur]"), seg("cur", [{ value: "KGS", label: "сом" }, { value: "USD", label: "$" }], st.cur));
       render(s.body.querySelector("[data-credit]"), st.kind === "credit_card" ? html`
-        <label class="field"><span>Кредитный лимит</span><input class="input" data-lim inputmode="decimal" placeholder="100 000"></label>
-        <label class="field"><span>Сколько из лимита использовано сейчас</span><input class="input" data-used inputmode="decimal" placeholder="0"></label>
-        <label class="field"><span>Комиссия за перевод с кредитки, %</span><input class="input" data-fee inputmode="decimal" value="3"></label>` : "");
+        <label class="field"><span class="field-label">Кредитный лимит</span><input class="input" data-lim inputmode="decimal" placeholder="100 000"></label>
+        <label class="field"><span class="field-label">Сколько из лимита использовано сейчас</span><input class="input" data-used inputmode="decimal" placeholder="0"></label>
+        <label class="field"><span class="field-label">Комиссия за перевод с кредитки, %</span><input class="input" data-fee inputmode="decimal" value="3"></label>` : "");
       const b = s.body.querySelector("[data-b]").closest(".field");
       b.hidden = st.kind === "credit_card";
     };
@@ -96,7 +96,7 @@ export async function mount(el, params, ctx) {
     on(s.body, "click", "[data-seg=cur] .seg-btn", b => { st.cur = b.dataset.val; paint(); });
     s.body.querySelector("[data-ok]").onclick = async () => {
       const name = s.body.querySelector("[data-n]").value.trim();
-      if (!name) return toast("Напишите название", { kind: "error" });
+      if (!name) return toast("Напишите название", { kind: "err" });
       const credit = st.kind === "credit_card";
       const lim = credit ? parseAmount(s.body.querySelector("[data-lim]").value) : null;
       const used = credit ? parseAmount(s.body.querySelector("[data-used]").value) || 0 : 0;
@@ -110,7 +110,7 @@ export async function mount(el, params, ctx) {
         if (acc?.id && bal !== null && bal !== undefined) await apiDirect("POST", `accounts/${acc.id}/snapshots`, { balance: bal });
         s.close(); toast(`«${name}» добавлен`); tg.haptic?.("success");
         await refresh();
-      } catch (e) { toast(why(e), { kind: "error" }); btn.disabled = false; }
+      } catch (e) { toast(why(e), { kind: "err" }); btn.disabled = false; }
     };
   }
 
@@ -126,15 +126,15 @@ export async function mount(el, params, ctx) {
       const v = await promptSheet({ title: `Остаток: ${acc?.name || ""}`, label: "Сколько на счёте сейчас", value: "", inputmode: "decimal" });
       const n = parseAmount(v);
       if (v === null || v === undefined || (n === null && v !== "0")) return;
-      try { await apiDirect("POST", `accounts/${acc.id}/snapshots`, { balance: n || 0 }); toast("Остаток записан"); await refresh(); } catch (e) { toast(why(e), { kind: "error" }); }
+      try { await apiDirect("POST", `accounts/${acc.id}/snapshots`, { balance: n || 0 }); toast("Остаток записан"); await refresh(); } catch (e) { toast(why(e), { kind: "err" }); }
     }
     if (a === "bot") ctx.go("#/telegram");
-    if (a === "nbkr") { try { await apiDirect("POST", "rates/refresh"); toast("Курс НБКР обновлён"); await refresh(); } catch (e) { toast(why(e), { kind: "error" }); } }
+    if (a === "nbkr") { try { await apiDirect("POST", "rates/refresh"); toast("Курс НБКР обновлён"); await refresh(); } catch (e) { toast(why(e), { kind: "err" }); } }
     if (a === "manual") {
       const v = await promptSheet({ title: "Свой курс", label: "Сом за $1, например 87,3", value: "", inputmode: "decimal" });
       const n = Number(String(v || "").replace(",", "."));
       if (!v || !Number.isFinite(n) || n <= 0) return;
-      try { await apiDirect("PUT", "rates/manual", { date: todayStr(), currency: "USD", rate_e4: Math.round(n * 10000) }); toast("Курс записан"); await refresh(); } catch (e) { toast(why(e), { kind: "error" }); }
+      try { await apiDirect("PUT", "rates/manual", { date: todayStr(), currency: "USD", rate_e4: Math.round(n * 10000) }); toast("Курс записан"); await refresh(); } catch (e) { toast(why(e), { kind: "err" }); }
     }
   });
   draw();

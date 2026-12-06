@@ -100,7 +100,7 @@ export async function mount(el, params, ctx) {
 
   // ---- человек: имя, отключить/включить
   function userSheet(u) {
-    const s = openSheet({
+    const s = openSheet({ roOk: true,
       title: u.name,
       body: html`<label class="field"><span class="field-label">Имя</span><input class="input input-lg" name="name" maxlength="60" value="${u.name}"></label>
         <p class="field-hint">${[(u.login || []).map(l => LOGIN[l] || l).join(" + "), u.email, u.tg_user_id ? `Telegram id ${u.tg_user_id}` : "", seen(u.last_seen_at)].filter(Boolean).join(" · ")}</p>
@@ -113,7 +113,7 @@ export async function mount(el, params, ctx) {
       try { await act("PATCH", `access/users/${u.id}`, { name }, "Сохранил"); s.close(); } catch {}
     };
     s.body.querySelector("[data-dis]")?.addEventListener("click", async () => {
-      if (!u.disabled && !(await confirmSheet({ title: `Отключить вход для «${u.name}»?`, text: "Человек сразу потеряет доступ к приложению и боту. Его бюджет и записи останутся, включить можно обратно.", ok: "Отключить", danger: true }))) return;
+      if (!u.disabled && !(await confirmSheet({ roOk: true, title: `Отключить вход для «${u.name}»?`, text: "Человек сразу потеряет доступ к приложению и боту. Его бюджет и записи останутся, включить можно обратно.", ok: "Отключить", danger: true }))) return;
       try { await act("PATCH", `access/users/${u.id}`, { disabled: !u.disabled }, u.disabled ? "Вход включён" : "Вход отключён"); s.close(); } catch {}
     });
   }
@@ -121,7 +121,7 @@ export async function mount(el, params, ctx) {
   function grantSheet(b) {
     const taken = new Set([b.owner?.id, ...(b.viewers || []).map(v => v.user?.id)]);
     const cands = users().filter(u => !taken.has(u.id) && !u.disabled);
-    const s = openSheet({
+    const s = openSheet({ roOk: true,
       title: `Просмотр «${b.name}»`,
       body: cands.length ? html`<p class="sheet-text">Кому открыть бюджет только для чтения:</p><div class="card list sheet-list">${cands.map(u => row({ lead: html`<span class="more-ico">${ico("user", { size: 20 })}</span>`, title: u.name, sub: (u.login || []).map(l => LOGIN[l] || l).join(" + "), act: "pick-user", attrs: `data-id="${u.id}"` }))}</div>`
         : empty({ emoji: "🤝", title: "Некому выдать", text: "Все люди уже видят этот бюджет. Нового человека — через «Пригласить»." }),
@@ -134,7 +134,7 @@ export async function mount(el, params, ctx) {
   function inviteSheet() {
     const bl = data.budgets || [];
     const st = { kind: "new_user", days: 3, grant: "" };
-    const s = openSheet({
+    const s = openSheet({ roOk: true,
       title: "Пригласить человека",
       body: () => html`<label class="field"><span class="field-label">Кого (пометка для себя)</span><input class="input input-lg" name="label" maxlength="60" placeholder="Мама, Папа…" autocomplete="off"></label>
         <div class="field"><span class="field-label">Что получит</span>${seg("kind", [{ value: "new_user", label: "Свой бюджет" }, { value: "viewer", label: "Только просмотр" }], st.kind)}</div>
@@ -169,7 +169,7 @@ export async function mount(el, params, ctx) {
   function linksSheet(r) {
     const links = r.links || {};
     const copy = async (t, what) => { try { await navigator.clipboard.writeText(t); toast(`${what} скопирована`, { timeout: 1500 }); } catch { toast("Не получилось скопировать — выдели и скопируй вручную", { kind: "err" }); } };
-    const s = openSheet({
+    const s = openSheet({ roOk: true,
       title: `Приглашение: ${r.label || ""}`,
       body: html`<div class="note warn">${ico("alert", { size: 18 })}<span>Ссылки показываются один раз. Скопируй и отправь сейчас — потом их не будет видно, только отозвать.</span></div>
         ${links.telegram ? html`<div class="field"><span class="field-label">Через Телеграм (основной путь)</span><div class="tg-url"><code>${links.telegram}</code><button class="icon-btn" data-copy="tg" aria-label="Копировать">${ico("copy", { size: 18 })}</button></div></div>` : ""}
@@ -188,17 +188,17 @@ export async function mount(el, params, ctx) {
     if (a === "user") { const u = users().find(x => x.id === Number(b.dataset.id)); if (u) userSheet(u); }
     if (a === "grant") { const bud = (data.budgets || []).find(x => x.id === b.dataset.id); if (bud) grantSheet(bud); }
     if (a === "revoke") {
-      if (!(await confirmSheet({ title: `Закрыть просмотр для «${b.dataset.name}»?`, text: `Человек перестанет видеть «${b.dataset.budget}» со следующего открытия.`, ok: "Закрыть", danger: true }))) return;
+      if (!(await confirmSheet({ roOk: true, title: `Закрыть просмотр для «${b.dataset.name}»?`, text: `Человек перестанет видеть «${b.dataset.budget}» со следующего открытия.`, ok: "Закрыть", danger: true }))) return;
       try { await act("DELETE", `access/memberships/${b.dataset.mid}`, null, "Доступ закрыт"); } catch {}
     }
     if (a === "invite-revoke") {
-      if (!(await confirmSheet({ title: `Отозвать приглашение «${b.dataset.label}»?`, text: "Ссылка перестанет работать.", ok: "Отозвать", danger: true }))) return;
+      if (!(await confirmSheet({ roOk: true, title: `Отозвать приглашение «${b.dataset.label}»?`, text: "Ссылка перестанет работать.", ok: "Отозвать", danger: true }))) return;
       try { await act("DELETE", `access/invites/${b.dataset.id}`, null, "Приглашение отозвано"); } catch {}
     }
     if (a === "rename-budget") {
       const bud = (data.budgets || []).find(x => x.id === b.dataset.id); if (!bud) return;
       const { promptSheet } = await import("../ui.js");
-      const name = await promptSheet({ title: "Название бюджета", label: `Сейчас: «${bud.name}» (до 60 знаков)`, value: bud.name, inputmode: "text", maxlength: 60 });
+      const name = await promptSheet({ roOk: true, title: "Название бюджета", label: `Сейчас: «${bud.name}» (до 60 знаков)`, value: bud.name, inputmode: "text", maxlength: 60 });
       if (name && name.trim() && name.trim() !== bud.name) { try { await act("PATCH", `access/budgets/${bud.id}`, { name: name.trim() }, "Переименовал"); } catch {} }
     }
   });

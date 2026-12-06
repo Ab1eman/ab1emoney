@@ -25,7 +25,7 @@ from budget.export.data import TYPE_HELP, TYPE_NAMES, Export, as_date, collect, 
 from budget.export.style import (
     BASE_FONT, BLUE, DATE, DAYS, GREEN, HAIR, LIGHT, MONTH, NAVY, PCT, RATE, SOM, SOM_DAY, SOM_PM, SOM_SIGNED,
     SOM_SIGNED2, TABS, UP_BAD, UP_GOOD, USD, ZEBRA, as_input, caption, col_letter, cond, dropdown, fill, font,
-    formula, head, muted, print_setup, put, quoted, section, title, widths, write_table,
+    clean, formula, head, muted, print_setup, put, quoted, section, title, widths, write_table,
 )
 
 SHEETS = ["Сводка", "На руках", "Итоги по категориям", "Операции", "Доходы", "Долги и возвраты", "Справочник"]
@@ -41,9 +41,11 @@ def partner_group(data: Export) -> str:
                 "Группа «близкий человек»")
 
 
-def month_text(month: str) -> str:
+def month_text(month: str, *, inline: bool = False) -> str:
+    """«Ноябрь 2026»; inline — внутри фразы: «ноябрь 2026»."""
     year, number = timeutil.parse_month(month)
-    return f"{MONTH_NAMES[number - 1]} {year}"
+    name = MONTH_NAMES[number - 1]
+    return f"{name.lower() if inline else name} {year}"
 
 
 def build_workbook(conn: sqlite3.Connection, month_from: str | None, month_to: str | None, out_path: Path, *,
@@ -306,9 +308,9 @@ def _debts_sheet(ws, data: Export) -> dict:
                 text = "Простил — не деньги: долг списан."
                 if e["comment"]:
                     text += " " + e["comment"]
-                ws.cell(2 + i, first_col).comment = Comment(text, "бюджет", width=260, height=90)
+                ws.cell(2 + i, first_col).comment = Comment(clean(text), "бюджет", width=260, height=90)
             elif e["comment"]:
-                ws.cell(2 + i, first_col).comment = Comment(e["comment"], "бюджет", width=260, height=90)
+                ws.cell(2 + i, first_col).comment = Comment(clean(e["comment"]), "бюджет", width=260, height=90)
 
     balances: dict[int, int] = {}
     for e in data.debts:
@@ -381,7 +383,7 @@ def _on_hand_sheet(ws, data: Export, reference: dict, debts: dict) -> None:
                       ("Курс_авто", "$C$4"), ("Курс_вручную", "$F$4"), ("Отложил_план", "$F$18")):
         _define(wb, name, f"'На руках'!{ref}")
 
-    section(ws, 8, f"ИТОГ — прогноз на {month_text(month)}")
+    section(ws, 8, f"ИТОГ — прогноз на {month_text(month, inline=True)}")
 
     # ---------- таблицы (ниже итога) ----------
     money_formats = {"Сом": SOM, "В $": USD, "В сомах": SOM, "В прогноз": SOM, "Должен сейчас": SOM,
@@ -409,7 +411,8 @@ def _on_hand_sheet(ws, data: Export, reference: dict, debts: dict) -> None:
                        balance_rows,
                        {"В сомах": "=N(Остатки[[#This Row],[Сом]])+N(Остатки[[#This Row],[В $]])*Курс"},
                        {"Счёт", "Сом", "В $", "Комментарий"},
-                       "Кредитка — не остаток, а долг: стоит в «Обязательных» и гасится целиком.")
+                       "Кредитка — не остаток, а долг: стоит в «Обязательных» и гасится целиком."
+                       + (f" {f['balances_note']}." if f.get("balances_note") else ""))
 
     def planned(table: str, condition: str) -> str:
         value = f"N({table}[[#This Row],[Сом]])+N({table}[[#This Row],[В $]])*Курс"
@@ -500,12 +503,11 @@ def _on_hand_sheet(ws, data: Export, reference: dict, debts: dict) -> None:
 
     # ---------- итог ----------
     avg = f["avg_spend"]
-    if f["saved_source"] == "manual":
-        saved_default = str(som(f["saved"]))
-        saved_label = "Отложил (задано в приложении; можно вписать своё)"
-    else:
-        saved_default = "+".join(f"E{r}" for r in savings_rows) or "0"
-        saved_label = "Отложил (= остаток накоплений; можно вписать вручную)"
+    # одно число «отложено» для приложения и книги: из прогноза приложения (T4-3). Накопительные счета, которые
+    # выключены из прогноза, в таблице «Остатки» не видны, поэтому суммой строк таблицы его не получить
+    saved_default = str(som(f["saved"]))
+    saved_label = ("Отложил (задано в приложении; можно вписать своё)" if f["saved_source"] == "manual"
+                   else "Отложил (= остаток накоплений в приложении; можно вписать своё)")
     totals = [
         (9, "Деньги сейчас (остатки на счетах и накоплениях)", "SUM(Остатки[В сомах])", "таблица «Остатки» ниже"),
         (10, "+ Ожидаемые поступления", "SUM(Поступления[В прогноз])", "статус «ждём» и «учитывать = да»"),
@@ -518,9 +520,9 @@ def _on_hand_sheet(ws, data: Export, reference: dict, debts: dict) -> None:
         (16, "Обычные траты до конца месяца (в день × дней осталось)", "F16*F6", None),
         (17, "(б) На руках с учётом обычных трат", "C14-C16", "реалистичный прогноз"),
         (18, saved_label, f"IF(ISNUMBER(F18),F18,{saved_default})", None),
-        (19, "Можно тратить до конца месяца = (а) − отложил", "C14-C18", None),
+        (19, "Можно тратить до конца месяца = (а) − отложил − цели", "C14-C18-N(F19)", None),
         (20, "В день до конца месяца", "IF(F6>0,C19/F6,0)", "можно тратить ÷ дней осталось"),
-        (21, "Если тратить как обычно, останется = (б) − отложил", "C17-C18", None),
+        (21, "Если тратить как обычно, останется = (б) − отложил − цели", "C17-C18-N(F19)", None),
     ]
     for line_no, label, expr, note in totals:
         put(ws, f"B{line_no}", label)
@@ -540,6 +542,8 @@ def _on_hand_sheet(ws, data: Export, reference: dict, debts: dict) -> None:
     muted(put(ws, "B22", f"Среднее посчитано приложением: {avg['excluded_note']}."))
     put(ws, "E18", "вручную:").alignment = Alignment(horizontal="right")
     as_input(ws["F18"], SOM)
+    put(ws, "E19", "цели на этот месяц:").alignment = Alignment(horizontal="right")
+    as_input(put(ws, "F19", som(f["goals"])), SOM)
     for line_no in (14, 17, 19):
         for c in ("B", "C"):
             ws[f"{c}{line_no}"].fill = fill(LIGHT)
@@ -733,7 +737,7 @@ def _summary_sheet(ws, data: Export, reference: dict, debts: dict) -> None:
         (9, 5, "Вернули долгов", returned(now), returned(before), "в прошлом месяце", SOM),
         (9, 8, "Мне должны сейчас", f"{DEBTS_REF}!$L$1", f'COUNTIF({DEBTS_REF}!$K$2:$K${debts["last"]},">0")',
          "человек", '0 "чел."'),
-        (9, 11, f"На руках к концу: {month_text(data.forecast['month'])}", "'На руках'!$C$14", "'На руках'!$C$19",
+        (9, 11, f"На руках к концу: {month_text(data.forecast['month'], inline=True)}", "'На руках'!$C$14", "'На руках'!$C$19",
          "можно тратить", SOM),
     ]
     thin = Side(style="thin", color="BFBFBF")

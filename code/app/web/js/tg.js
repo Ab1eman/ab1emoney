@@ -110,6 +110,18 @@ export const tg = {
     };
     setH();
     W.onEvent?.("viewportChanged", e => { if (!e || e.isStateStable !== false) setH(); });
+    // T2-17: Mini App во весь экран — шапка Telegram (кнопки «Закрыть» / «⋯») поверх страницы. Отступы берём из
+    // safeAreaInset + contentSafeAreaInset (Bot API 8.0); скрипт Telegram и сам ставит эти переменные, мы дублируем —
+    // на случай старого кэшированного скрипта. CSS: --safe-t в app.css.
+    const setSafe = () => {
+      const st = document.documentElement.style;
+      for (const [pre, v] of [["--tg-safe-area-inset-", W.safeAreaInset], ["--tg-content-safe-area-inset-", W.contentSafeAreaInset]]) {
+        if (!v) continue;
+        for (const k of ["top", "bottom", "left", "right"]) st.setProperty(pre + k, (Number(v[k]) || 0) + "px");
+      }
+    };
+    setSafe();
+    ["safeAreaChanged", "contentSafeAreaChanged", "fullscreenChanged"].forEach(ev => W.onEvent?.(ev, setSafe));
     return true;
   },
   /** Есть ли признаки запуска из Telegram (даже если скрипт Telegram не загрузился). */
@@ -150,7 +162,8 @@ export const tg = {
       if (kind === "success" || kind === "error" || kind === "warning") h.notificationOccurred(kind);
       else if (kind === "select") h.selectionChanged();
       else h.impactOccurred(kind);
-    } else if (navigator.vibrate && kind !== "select") {
+    } else if (navigator.vibrate && kind !== "select" && navigator.userActivation?.hasBeenActive !== false) {
+      // T6-10: до первого касания Chrome блокирует vibrate и пишет предупреждение в консоль — не зовём
       try { navigator.vibrate(kind === "error" ? [20, 40, 20] : kind === "success" ? 12 : 6); } catch {}
     }
   },

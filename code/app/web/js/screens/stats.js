@@ -5,7 +5,7 @@ import { html, raw, render, ico, amt, bar, catIco, avatar, on, empty, skeletonHe
 import { money, fmtNum, fmtMonth, fmtDate, addMonths, thisMonth, defaultMonth, plural, MONTHS_GEN } from "../format.js";
 import { S, onChange, allPeople, hasFeature } from "../store.js";
 import { apiSend, invalidate, dequeue } from "../api.js";
-import { topbar, opRow, opSheet } from "./common.js";
+import { topbar, opRow, opSheet, monthFrom } from "./common.js";
 import { breakdown, firstMonth, merchants } from "../breakdown.js";
 import { barsMonths, barsSimple, lineDaily, spark, som } from "../charts.js";
 import { groupColor, catEmoji, GROUP_EMOJI } from "../cats.js";
@@ -31,7 +31,8 @@ export function statsHref(scope, extra = {}) {
 
 export async function mount(el, params, ctx) {
   const scope = scopeFrom(params);
-  const st = { month: params.month || defaultMonth(), n: Number(params.n) || 6, list: params.list || null, more: 0 };
+  const urlMonth = monthFrom(params, null); // T6-R5: битый месяц в ссылке — месяц по умолчанию, без «Не загрузилось»
+  const st = { month: urlMonth || defaultMonth(), n: Number(params.n) || 6, list: params.list || null, more: 0 };
   let d = null, err = null, fm = null, seq = 0;
   const groups = S.meta?.groups || [];
   const cat = code => groups.flatMap(g => g.categories.map(c => ({ ...c, group_code: g.code }))).find(c => c.code === code);
@@ -39,8 +40,8 @@ export async function mount(el, params, ctx) {
 
   function title() {
     if (!scope) return { t: "Все расходы", s: "" };
-    if (scope.kind === "group") return { t: grp(scope.key)?.name || scope.key, s: "группа" };
-    if (scope.kind === "category") { const c = cat(scope.key); return { t: c?.name || scope.key, s: grp(c?.group_code)?.name || "категория" }; }
+    if (scope.kind === "group") { const g = grp(scope.key); return g || !groups.length ? { t: g?.name || scope.key, s: "группа" } : { t: "Нет такой группы", s: "" }; } // T6-7
+    if (scope.kind === "category") { const c = cat(scope.key); if (!c && groups.length) return { t: "Нет такой категории", s: "" }; return { t: c?.name || scope.key, s: grp(c?.group_code)?.name || "категория" }; }
     if (scope.kind === "person") return { t: allPeople().find(p => String(p.id) === scope.key)?.display_name || d?.ops?.[0]?.person_name || "Человек", s: "траты на человека" };
     return { t: (d && (placeName(d) || d.place_title || d.ops?.find(o => o.place_key === scope.key)?.place_name)) || (/^[mr]\w+$|^none$/.test(scope.key) ? "Место" : scope.key.charAt(0).toUpperCase() + scope.key.slice(1)), s: "место" };
   }
@@ -73,7 +74,7 @@ export async function mount(el, params, ctx) {
     } catch (e) { if (my !== seq) return; if (!silent || !d) err = e; }
     draw();
   }
-  function sync() { ctx.setParams?.({ month: st.month === defaultMonth() ? null : st.month, n: st.n === 6 ? null : st.n, list: st.list }); }
+  function sync() { ctx.setParams?.({ month: st.month === defaultMonth() && !urlMonth ? null : st.month, /* месяц из адреса (клик по графику) не теряем */ n: st.n === 6 ? null : st.n, list: st.list }); }
   function draw() { sync(); render(el, view()); }
 
   function view() {
@@ -219,7 +220,7 @@ export async function mount(el, params, ctx) {
   async function afterPlaceChange(newKey) {
     invalidate("analytics", "operations", "merchants", "reports");
     await merchants({ fresh: true });
-    const href = `#/stats?p=${encodeURIComponent(newKey)}${st.month !== thisMonth() ? `&month=${st.month}` : ""}`;
+    const href = `#/stats?p=${encodeURIComponent(newKey)}&month=${st.month}`;
     if (newKey !== scope.key) location.replace(location.pathname + location.search + href); // старый ключ больше не живёт
     else load({ silent: true });
   }

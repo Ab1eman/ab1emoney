@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -119,9 +120,61 @@ def touch_seen(core_db, user: User) -> None:
         pass                         # «был» — не повод отказать в запросе
 
 
+ZWJ = "‍"                       # нужен только внутри эмодзи-семей (👨‍👩‍👧); остальные Cc/Cf — вон (T3-6)
+# пустые на вид «буквы» (T3-R2): Hangul filler, choseong/jungseong filler, halfwidth filler, Braille blank
+BLANK = {"ㅤ", "ᅟ", "ᅠ", "ﾠ", "⠀"}
+MAX_MARKS = 2                         # комбинирующих знаков подряд («залго»)
+
+
+def _emoji_side(ch: str) -> bool:
+    return unicodedata.category(ch) in ("So", "Sk") or "🏻" <= ch <= "🏿" or ch == "️"
+
+
+def plain(text: str | None) -> str:
+    """Имя для показа: без управляющих и невидимых символов форматирования (T3-6), ZWJ — только между эмодзи,
+    пустые на вид «буквы» — в пробел, не больше 2 комбинирующих знаков подряд (T3-R2); пробелы схлопнуты."""
+    text = text or ""
+    out: list[str] = []
+    marks = 0
+    for i, ch in enumerate(text):
+        cat = unicodedata.category(ch)
+        if ch == ZWJ:
+            keep = 0 < i < len(text) - 1 and _emoji_side(text[i - 1]) and _emoji_side(text[i + 1])
+            out.append(ch if keep else " ")
+            marks = 0
+            continue
+        if cat in ("Cc", "Cf") or ch in BLANK:
+            out.append(" ")
+            marks = 0
+            continue
+        if cat in ("Mn", "Me") and ch != "️":
+            marks += 1
+            if marks > MAX_MARKS:
+                continue
+        else:
+            marks = 0
+        out.append(ch)
+    return " ".join("".join(out).split())
+
+
+def visible(text: str) -> bool:
+    """Есть хоть один видимый знак: буква, цифра, знак препинания или символ (не пробел и не «пустая буква»)."""
+    return any(unicodedata.category(ch)[0] in "LNPS" and ch not in BLANK for ch in text)
+
+
 def clean_name(name: str | None, default: str = "Без имени") -> str:
-    name = " ".join((name or "").split())[:MAX_NAME]
-    return name or default
+    name = plain(name)[:MAX_NAME].strip()
+    return name if visible(name) else default
+
+
+def check_name(name: str | None, what: str = "имя") -> str:
+    """Имя пользователя или бюджета от человека: пустое или длинное — 422 (не обрезаем молча)."""
+    cleaned = plain(name)
+    if not visible(cleaned):
+        raise ApiError(ErrorCode.VALIDATION_ERROR, "Проверь поля.", {"fields": {"name": f"пустое {what}"}})
+    if len(cleaned) > MAX_NAME:
+        raise ApiError(ErrorCode.VALIDATION_ERROR, "Проверь поля.", {"fields": {"name": f"не длиннее {MAX_NAME} знаков"}})
+    return cleaned
 
 
 def create(conn: sqlite3.Connection, *, name: str, email: str | None = None, tg_user_id: int | None = None,
@@ -132,15 +185,12 @@ def create(conn: sqlite3.Connection, *, name: str, email: str | None = None, tg_
     return cur.lastrowid
 
 
-def rename(conn: sqlite3.Connection, user_id: int, name: str, channel: str) -> None:
-    """Единственное место, где меняется имя человека (B7): и «Настройки → Моё имя», и «Доступ → Люди» идут сюда."""
-    cleaned = " ".join((name or "").split())
-    if not cleaned:
-        raise ApiError(ErrorCode.VALIDATION_ERROR, "Проверь поля.", {"fields": {"name": "пустое имя"}})
-    if len(cleaned) > MAX_NAME:
-        raise ApiError(ErrorCode.VALIDATION_ERROR, "Проверь поля.", {"fields": {"name": f"не длиннее {MAX_NAME} знаков"}})
+def rename(conn: sqlite3.Connection, user_id: int, name: str, channel: str, actor_id: int | None = None) -> None:
+    """Единственное место, где меняется имя человека (B7): и «Настройки → Моё имя», и «Доступ → Люди» идут сюда.
+    actor_id — кто переименовал (админ в «Доступе»); по умолчанию сам человек (T3-5)."""
+    cleaned = check_name(name)
     conn.execute("UPDATE users SET name=? WHERE id=?", (cleaned, user_id))
-    core.audit(conn, user_id, channel, "user.rename", f"user:{user_id}")
+    core.audit(conn, actor_id or user_id, channel, "user.rename", f"user:{user_id}")
 
 
 def set_disabled(conn: sqlite3.Connection, actor: User, user_id: int, disabled: bool, channel: str) -> None:
@@ -156,16 +206,60 @@ def set_disabled(conn: sqlite3.Connection, actor: User, user_id: int, disabled: 
     core.audit(conn, actor.id, channel, "user.disable" if disabled else "user.enable", f"user:{user_id}")
 
 
-def link(conn: sqlite3.Connection, user_id: int, *, email: str | None = None, tg_user_id: int | None = None) -> None:
-    """Привязать второй способ входа. Занятый другим пользователем — отказ."""
+def mask_email(email: str | None) -> str | None:
+    """ab***@g***.com — узнать свою почту можно, переписать чужую из журнала/уведомления нельзя."""
+    if not email or "@" not in email:
+        return None
+    name, _, domain = email.partition("@")
+    host, dot, zone = domain.rpartition(".")
+    host = host or zone
+    return f"{name[:2]}***@{host[:1]}***{dot}{zone if dot else ''}"
+
+
+def mask_tg(tg_user_id: int | None) -> str | None:
+    return f"id …{str(tg_user_id)[-4:]}" if tg_user_id else None
+
+
+def mask(kind: str, value) -> str | None:
+    return mask_email(value) if kind == "email" else mask_tg(value)
+
+
+def link(conn: sqlite3.Connection, user_id: int, *, email: str | None = None, tg_user_id: int | None = None,
+         replace: bool = False) -> dict:
+    """Привязать второй способ входа. → {вид: прежнее значение} для изменённых видов (None — входа не было).
+
+    Занятый другим пользователем — отказ. Уже есть другой вход того же вида — отказ (T3-8: ссылка «вход с другого
+    устройства» добавляет недостающий вход, а не подменяет имеющийся); заменить можно только с replace=True —
+    его ставит лишь ссылка, выпущенная самим владельцем аккаунта как «Заменить вход» (invites.create_link).
+    """
+    target = by_id(conn, user_id)
+    if target is None:
+        raise not_invited()
+    changed: dict = {}
     if email:
         email = email.strip().lower()
         other = by_email(conn, email)
         if other and other.id != user_id:
             raise ApiError(ErrorCode.IN_USE, "Эта почта уже привязана к другому человеку.", {"reason": "email_taken"})
-        conn.execute("UPDATE users SET email=? WHERE id=?", (email, user_id))
+        if target.email and target.email != email and not replace:
+            raise login_taken_self("email")
+        if target.email != email:
+            changed["email"] = target.email
+            conn.execute("UPDATE users SET email=? WHERE id=?", (email, user_id))
     if tg_user_id:
         other = by_tg(conn, tg_user_id)
         if other and other.id != user_id:
             raise ApiError(ErrorCode.IN_USE, "Этот Telegram уже привязан к другому человеку.", {"reason": "tg_taken"})
-        conn.execute("UPDATE users SET tg_user_id=? WHERE id=?", (tg_user_id, user_id))
+        if target.tg_user_id and target.tg_user_id != tg_user_id and not replace:
+            raise login_taken_self("tg")
+        if target.tg_user_id != tg_user_id:
+            changed["tg"] = target.tg_user_id
+            conn.execute("UPDATE users SET tg_user_id=? WHERE id=?", (tg_user_id, user_id))
+    return changed
+
+
+def login_taken_self(kind: str) -> ApiError:
+    what = "привязана другая почта" if kind == "email" else "привязан другой Telegram"
+    return ApiError(ErrorCode.IN_USE, f"К этому аккаунту уже {what}. Ссылка не заменяет вход: "
+                    "заменить его может только сам владелец аккаунта («Заменить вход» в Настройках).",
+                    {"reason": "login_taken_self", "login": kind})

@@ -77,7 +77,7 @@
 .feed-sum .stat .v { font-size: 16px; }
 .swipe { touch-action: pan-y; transition: transform .2s var(--ease); background: var(--surface); }
 .swipe-wrap { position: relative; overflow: hidden; }
-.swipe-bg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: space-between; padding: 0 22px; font-weight: 700; font-size: 14px; color: #fff; }
+.swipe-bg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: space-between; padding: 0 22px; font-weight: 700; font-size: 14px; color: #fff; } .swipe-bg.del { color: var(--on-neg); } .swipe-bg.cat { color: var(--on-accent); }
 .swipe-bg .l { display: flex; align-items: center; gap: 6px; }
 .swipe-bg.del { background: var(--neg); justify-content: flex-end; }
 .swipe-bg.cat { background: var(--accent); }
@@ -145,7 +145,7 @@ a.note { color: inherit; }
 .dossier-actions .btn { flex-direction: column; gap: 4px; min-height: 66px; font-size: 13px; border-radius: 18px; }
 .rel-card { display: flex; gap: 14px; align-items: center; }
 .rel-score { position: relative; width: 120px; flex: none; text-align: center; }
-.rel-score .n { position: absolute; left: 0; right: 0; bottom: 4px; font-size: 26px; font-weight: 800; letter-spacing: -.03em; }
+.rel-score .n { position: absolute; left: 0; right: 0; bottom: 4px; pointer-events: none; font-size: 26px; font-weight: 800; letter-spacing: -.03em; }
 .rel-text { font-size: 14px; color: var(--text-2); }
 .kv { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px 10px; }
 .kv .k { font-size: 12.5px; color: var(--text-3); font-weight: 600; }
@@ -228,7 +228,7 @@ a.note { color: inherit; }
   .side-link { display: flex; align-items: center; gap: 12px; height: 42px; padding: 0 12px; border-radius: 12px; color: var(--text-2); font-weight: 600; font-size: 14.5px; position: relative; }
   .side-link:hover { background: var(--surface-2); }
   .side-link.on { background: var(--accent-soft); color: var(--accent); }
-  .side-link .tab-dot { position: static; margin-left: auto; min-width: 20px; height: 20px; border-radius: 10px; background: var(--warn); color: #fff; font-size: 11px; display: grid; place-items: center; padding: 0 6px; }
+  .side-link .tab-dot { position: static; margin-left: auto; min-width: 20px; height: 20px; border-radius: 10px; background: var(--warn); color: var(--on-warn); font-size: 11px; display: grid; place-items: center; padding: 0 6px; }
   .side-sep { height: 1px; background: var(--line); margin: 10px 8px; }
   .side-foot { margin-top: auto; padding: 0 8px; }
   .main { max-width: 860px; width: 100%; margin: 0 auto; }
@@ -462,7 +462,7 @@ a.row.stats-row { color: inherit; text-decoration: none; }
 .setup-steps .n { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; background: var(--surface-3); }
 .setup-steps li.on button { background: var(--accent-soft); color: var(--accent); }
 .setup-steps li.on .n { background: var(--accent); color: var(--on-accent); }
-.setup-steps li.ok .n { background: var(--pos); color: #fff; }
+.setup-steps li.ok .n { background: var(--pos); color: var(--on-pos); }
 .setup-nav { display: flex; justify-content: space-between; gap: 10px; }
 .setup-nav .btn { flex: 1; }
 .setup-rate { display: flex; align-items: baseline; gap: 10px; font-size: 20px; }
@@ -493,7 +493,7 @@ body[data-route="setup"] .tabbar { display: none; }
 }
 
 /* «На руках»: доход уже пришёл — не галочка «учитывать», а отметка «пришло» */
-.check-got { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; background: var(--pos); color: #fff; margin: 0 6px; }
+.check-got { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; background: var(--pos); color: var(--on-pos); margin: 0 6px; }
 .fc-item.got .got-undo { font-size: 13px; padding: 2px 0; margin-top: 2px; }
 
 /* v34: ошибка поля (слова счёта) */
@@ -607,7 +607,33 @@ body[data-route="setup"] .tabbar { display: none; }
 /* счёт в «Перевод» / «Отложил» — с «…» (подпись в своём span: у текста во flex-колонке многоточия не бывает) */
 .pick-name { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* режим просмотра чужого бюджета: действия записи и владельца (ссылка должнику, фото, напоминание) не показываем */
-.ro .dossier-actions, .ro .share-btn, .ro .avatar-btn .cam, .ro button.link-btn, .ro .fc-item .check-btn, .ro [data-act="promise"], .ro [data-act="kept"], .ro [data-act="broken"] { display: none !important; }
+.ro .dossier-actions, .ro .share-btn, .ro .avatar-btn .cam, .ro [data-act="promise"], .ro [data-act="kept"], .ro [data-act="broken"] { display: none !important; }
+/* T2-3 = T3-1 (волна 2): полный список кнопок записи на экранах. Тот же список гасит нажатия (app.js RO_WRITE) —
+   держать их одинаковыми. Строки, которые открывают карточку (операция, платёж, доход, событие долга), остаются:
+   карточка в режиме просмотра — без полей и кнопок записи (ui.js .ro-sheet). */
+.ro :is([data-act^="add-"], .icon-btn[data-act="edit"], [data-act="alias-add"], [data-act="recv"], [data-act="pur-amt"], [data-act="purchase-amount"],
+  [data-act="unreceive"], [data-act="g-up"], [data-act="g-down"], [data-act="g-edit"], [data-act="c-up"], [data-act="c-down"], .cat-tools,
+  [data-act="place-edit"], [data-act="place-merge"], [data-act="borrow"], [data-act="repay-mine"], [data-act="lent"], [data-act="repaid"],
+  [data-act="remind"], [data-act="share"], [data-act="quick"], [data-act="gp-edit"], [data-act="toggle-done"], .saved-box .link-btn,
+  [data-act="notes"] .card-head .ico, .alias-chips .x, .no-loans .btn) { display: none !important; }
+/* видны, но не нажимаются: галочка «учитывать», аватар, заметки, «отложил», строки категорий */
+.ro :is(.check-btn[data-act="inc"], [data-act="photo"], [data-act="notes"], [data-act="saved"], [data-act="alias-del"], [data-act="c-edit"]) { pointer-events: none; cursor: default; }
+.ro .check-btn[data-act="inc"] .check:not(.on) { opacity: .5; }
+/* лист-карточка в режиме просмотра: поля — как текст, кнопок записи нет, выбор не нажимается */
+.ro-sheet .sheet-body .btn:not(.ro-keep), .ro-sheet .sheet-foot .btn:not(.ro-keep), .ro-sheet .sheet-body .link-btn:not(.ro-keep), .ro-sheet .key.save { display: none !important; }
+.ro-sheet :is(.pick, .chip, .seg-btn, .cur-seg button, .switch-row, .cat-cell, .qcell, .key) { pointer-events: none; }
+.ro-sheet .pick > .ico:last-child { visibility: hidden; }
+.ro-sheet :is(.input, .select, .textarea)[readonly], .ro-sheet :is(.input, .select, .textarea):disabled { background: transparent; box-shadow: inset 0 -1px 0 var(--line); border-radius: 0; padding-inline: 0; opacity: 1; color: var(--text); -webkit-text-fill-color: var(--text); }
+.ro-sheet .select:disabled { background-image: none; }
+.ro-sheet .switch input:disabled + .switch-track { opacity: .7; }
+.ro-sheet .sheet-foot:not(:has(.ro-keep)) { display: none; }
+.ro-badge { flex: none; background: var(--warn-soft); color: color-mix(in srgb, var(--warn) 70%, var(--text)); }
+.kv-row { min-height: 48px; }
+.kv-row .row-title { font-weight: 500; color: var(--text-2); font-size: 14.5px; }
+.kv-row .row-side { max-width: 62%; white-space: normal; text-align: right; overflow-wrap: anywhere; font-weight: 650; }
+.op-view-sum { text-align: center; display: flex; flex-direction: column; align-items: center; gap: 2px; }
+/* экран, закрытый в режиме просмотра (импорт, подсказки, Телеграм, мастер) — по прямой ссылке */
+.ro-screen .empty { padding-top: 48px; }
 /* страница приглашения и первый запуск (аккаунты) */
 .join-card { display: flex; flex-direction: column; gap: 12px; }
 .join-card h2 { font-size: 22px; font-weight: 780; letter-spacing: -.02em; overflow-wrap: anywhere; }
@@ -651,3 +677,106 @@ body[data-route="setup"] .tabbar { display: none; }
 .gp-name { flex: 1; min-width: 0; display: flex; flex-direction: column; font-weight: 600; overflow-wrap: anywhere; }
 .gp-name small { font-weight: 500; color: var(--text-3); font-size: 12.5px; }
 .gp-amt { width: 112px; flex: none; text-align: right; }
+
+/* ================= поток T, волна 2 (FU): вёрстка ================= */
+/* T2-1 / T2-11: шапка блока «На руках» — в одну строку, подпись усекается «…»; при сумме от миллиона (.wide, onhand.js)
+   сумма со стрелкой уходит на вторую строку, а подпись не ужимается до 2–5 букв. «+» на телефоне — строкой в теле блока */
+.fc-head, .fc-head.wide { row-gap: 2px; }
+.fc-head { flex-wrap: nowrap; }
+.fc-head .t { flex: 1 1 0; min-width: 0; }
+.fc-head.wide { flex-wrap: wrap; }
+.fc-head.wide .t { min-width: min(7em, 100%); }
+.fc-tail { display: flex; align-items: center; gap: inherit; flex: none; margin-left: auto; }
+.fc-tail > .amt { flex: none; }
+.fc-add-row { display: none; align-items: center; gap: 6px; width: 100%; min-height: 48px; padding: 0 16px; color: var(--accent); font-weight: 650; font-size: 14.5px; border-top: 1px solid var(--line); text-align: left; }
+.fc-add-row:active { background: var(--surface-2); }
+@media (max-width: 480px) {
+  .fc-head { gap: 10px; padding: 12px 14px; flex-wrap: nowrap; }
+  .fc-head.wide { flex-wrap: wrap; }
+  .fc-head .t { flex: 1 1 0; }
+  .fc-head .fc-add { display: none; }
+  .fc-add-row { display: flex; }
+}
+.ro .fc-add-row { display: none !important; }
+/* решение 9: остатки счетов выключены из прогноза — тихая строка под суммой, без призыва */
+.hero-note { margin-top: 4px; font-size: 12.5px; font-weight: 550; opacity: .75; }
+/* T2-11: девятизначная сумма в hero не режет «сом» */
+.hero .amt.big.long { font-size: clamp(30px, 8.5vw, 40px); }
+.feed-sum .stat .v { font-size: clamp(13px, 4.2vw, 16px); }
+/* T2-2: сегодня заметен и в окне дохода (.win объявлен выше и перебивал фон) */
+.cal .d.today, .cal .d.today.win { background: var(--accent); color: var(--on-accent); }
+/* T2-5: правая панель — шаблоны и «как обычно» одной прокручиваемой строкой, клавиатура не накрывает счёт и категории */
+.aside .screen.quick.panel :is(.tpl-row, .repeat-row).wrap { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-inline: -18px; padding-inline: 18px; }
+.aside .screen.quick.panel :is(.tpl-row, .repeat-row).wrap::-webkit-scrollbar { display: none; }
+.aside .screen.quick.panel :is(.tpl-row, .repeat-row).wrap .chip { flex: none; max-width: 220px; }
+/* T2-6: мастер → «Новый счёт», «Вид» — сеткой, без обрезанного хвоста */
+.kinds-grid .seg { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; }
+.kinds-grid .seg-btn { min-width: 0; padding-inline: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* T2-8 / T2-15: длинные названия без пробелов не заходят под сумму; в «Разбивке» на широком — до двух строк */
+.row-title, .row-sub { min-width: 0; }
+.row-main { min-width: 0; }
+.stats-row .row-title { white-space: normal; overflow: hidden; text-overflow: clip; overflow-wrap: break-word; hyphens: auto; -webkit-hyphens: auto; /* T2-15 (перепроверка): по словам, не посреди слова */
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+/* T2-15 (перепроверка): узкая колонка (ПК в просмотре — три колонки) — мини-график уходит под строку, как на телефоне */
+.card.list:has(> .stats-row) { container-type: inline-size; }
+@container (max-width: 440px) {
+  .stats-row { flex-wrap: wrap; }
+  .stats-row .row-spark { order: 5; flex: 1 0 100%; justify-content: flex-start; padding: 0 0 2px 50px; margin-top: -4px; }
+  .stats-row .row-spark .spark.chart { width: 140px; }
+}
+/* T2-9: тост — длинное слово переносится, «Отменить» всегда видна и 44 px */
+.toast-text { min-width: 0; overflow-wrap: anywhere; }
+.toast-act { flex: none; min-height: 44px; }
+/* T2-13: цели касания */
+.fc-add { width: 40px; height: 40px; }
+.setup-steps button { min-height: 44px; }
+@media (pointer: coarse) {
+  .ro-bar, .toast-act { position: relative; }
+  .ro-bar { min-height: 44px; }
+}
+/* T2-13 (перепроверка): кружки цвета 32 px — зона 44×44 у каждого, зоны соседей не пересекаются (32 + зазор 12) */
+.color-row { gap: 12px; }
+.swatch { position: relative; }
+.swatch::after { content: ""; position: absolute; inset: -6px; border-radius: 50%; }
+.swatch.custom { overflow: visible; }
+.swatch.custom input { border-radius: 50%; }
+/* T2-R1: ссылка-кнопка в плашке («отметить «пришло»», «вписать сумму») — зона касания 44 по высоте */
+.note .link-btn { position: relative; }
+.note .link-btn::after { content: ""; position: absolute; inset: -7px -2px; }
+@media (max-width: 370px) { .card:has(> .cal) { padding: 10px; } }
+/* T2-14: лист долга — подписи не усекаются; «Разделить» → «Суммы» — имя не в одну букву */
+.kv-row .row-title { white-space: normal; }
+@media (max-width: 400px) {
+  .split-row { flex-wrap: wrap; row-gap: 4px; }
+  .split-name { flex: 1 1 6em; }
+}
+/* T2-16: сумма долга над аватаркой в «Вернули» */
+.qcell em { font-size: 11px; }
+/* T1-4: выбор «удалить с операцией / оставить» */
+.btn-col { display: flex; flex-direction: column; gap: 8px; }
+/* T6-4: лист берёт фокус при открытии — без рамки (рамка остаётся у кнопок и полей внутри) */
+.sheet:focus { outline: none; }
+/* «На руках»: «нет целей в прогнозе» — обычным текстом, а не крупной суммой (обрезалось без «…» на телефоне) */
+.pick-none { display: block; font-size: 15px; font-weight: 600; color: var(--text-2); white-space: normal; }
+/* T2-13: «Топ-10 мест и людей» в «Месяце» — строка-ссылка не ниже 44 px */
+.top-list > a { display: block; padding-block: 6px; }
+/* FA (T3-8): плашка «к аккаунту привязан новый вход» под шапкой экрана */
+.login-notice { align-items: center; width: calc(100% - 2 * var(--pad, 16px)); margin: 0 var(--pad, 16px) 10px; }
+.login-notice > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.login-notice .link-btn { flex: none; min-height: 44px; padding-inline: 8px; }
+.login-notice .login-hint { flex: 0 1 9em; font-size: 12.5px; color: var(--text-3); text-align: right; }
+@media (max-width: 400px) { .login-notice { flex-wrap: wrap; } .login-notice .login-hint { flex-basis: 100%; text-align: left; padding-left: 28px; } }
+/* T2-13: дни календаря на 320 — зона касания 44 px по высоте (по ширине 7 дней в 280 px больше 40 не дать) */
+@media (pointer: coarse) {
+  .cal .d { position: relative; }
+  .cal .d::after { content: ""; position: absolute; left: -2px; right: -2px; top: 50%; height: max(44px, 100%); transform: translateY(-50%); }
+}
+/* автозамер T2: глифы крупной суммы (34–54 px) выступали за низкую строку (line-height 1.05–1.1) на соседнюю подпись —
+   строка по высоте шрифта, отступы ужаты, чтобы высота блока почти не изменилась */
+.hero .amt.big { line-height: 1.2; margin: 0 0 5px; }
+.stats-hero .amt.big { line-height: 1.25; }
+@media (max-width: 360px) { .feed-sum .stat { padding: 10px 9px; } }
+/* T2-11 на телефоне: при сумме от миллиона подпись — первой строкой целиком, сумма со стрелкой — второй (не стрелка одна) */
+@media (max-width: 480px) {
+  .fc-head.wide .t { flex-basis: calc(100% - 46px); }
+}

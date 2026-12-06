@@ -89,8 +89,10 @@ def test_b1_viewer_invite_and_bad_links(world):
 
 
 def test_b1_invite_attempts_are_limited(world):
-    answers = [world.tg.send("/start inv_" + "y" * 43, user=STRANGER) for _ in range(12)]
-    assert [bool(a) for a in answers] == [True] * 10 + [False] * 2
+    # лимит считает ядро (10 неверных в час на личность); после него — понятное «Подожди час», не молчание (T5-21)
+    answers = [world.tg.texts(world.tg.send("/start inv_" + "y" * 43, user=STRANGER)) for _ in range(12)]
+    assert answers[:10] == [BAD_LINK] * 10
+    assert all("Подожди час" in a for a in answers[10:])
 
 
 def test_attempts_window_and_size():

@@ -116,8 +116,9 @@ def patch_event(request: Request, event_id: int, body: S.DebtEventPatch):
 
 
 @router.delete("/debts/events/{event_id}", dependencies=[policy("write")])
-def delete_event(request: Request, event_id: int):
-    return api.write(request, lambda c, a: debts.delete_event(c, event_id, a))
+def delete_event(request: Request, event_id: int, keep_operations: bool = False):
+    # T1-4: операции записи удаляются вместе с ней; keep_operations=true — оставить их (только отвязать)
+    return api.write(request, lambda c, a: debts.delete_event(c, event_id, a, keep_operations))
 
 
 @router.get("/promises", dependencies=[policy("read")])

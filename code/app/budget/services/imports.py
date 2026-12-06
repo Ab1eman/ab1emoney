@@ -325,6 +325,7 @@ def commit(conn: sqlite3.Connection, import_id: int, actor: str) -> dict:
     _require_status(imp, "parsed")
     account = common.get_or_404(conn, "accounts", imp["account_id"], "account")
     created = merged = rules_created = aliases_created = 0
+    created_ids: list[int] = []
     for line in _lines(conn, import_id):
         if line["decision"] == "duplicate":
             continue
@@ -349,11 +350,19 @@ def commit(conn: sqlite3.Connection, import_id: int, actor: str) -> dict:
                 conn.execute("UPDATE statement_lines SET decision='duplicate' WHERE id=?", (line["id"],))
                 continue
             created += 1
+            created_ids.append(op_id)
         conn.execute("UPDATE statement_lines SET operation_id=? WHERE id=?", (op_id, line["id"]))
         if extra.get("learn") and line["answered_at"]:
-            saved = _learn(conn, imp, line, extra, actor)
-            rules_created += saved == "rule"
-            aliases_created += saved == "alias"
+            saved = _learn_ex(conn, imp, line, extra, actor)
+            if saved:
+                rules_created += saved[0] == "rule"
+                aliases_created += saved[0] == "alias"
+                if saved[2]:        # новое (не обновлённое прежнее): откат импорта уберёт его (T5-9)
+                    extra["learned"] = {"kind": saved[0], "id": saved[1]}
+                    conn.execute("UPDATE statement_lines SET raw=? WHERE id=?",
+                                 (json.dumps(extra, ensure_ascii=False, default=str), line["id"]))
+    if created_ids:         # T4-9: ноги переводов между своими из разных выписок связываются в пару (заявка FM)
+        operations.pair_transfer_legs(conn, created_ids)
     _recount(conn, import_id)
     conn.execute("UPDATE imports SET status='committed', committed_at=? WHERE id=?", (timeutil.now_ts(), import_id))
     common.audit(conn, actor, "imports", import_id, "update", {"status": ["parsed", "committed"]})
@@ -474,6 +483,14 @@ def _link_debt(conn: sqlite3.Connection, op_id: int, client_id: str, line: dict,
 
 
 def _learn(conn: sqlite3.Connection, imp: dict, line: dict, extra: dict, actor: str) -> str | None:
+    """→ 'rule' | 'alias' | None (что выучили; сигнатура прежняя — на неё опираются тесты)."""
+    saved = _learn_ex(conn, imp, line, extra, actor)
+    return saved[0] if saved else None
+
+
+def _learn_ex(conn: sqlite3.Connection, imp: dict, line: dict, extra: dict,
+              actor: str) -> tuple[str, int, bool] | None:
+    """→ ('rule' | 'alias', id, создано_ли_новое). Новое — чтобы откат импорта знал, что убирать (T5-9)."""
     base = _engine()
     original, chosen = extra.get("original", {}), extra["proposal"]
     snapshot = base.OperationSnapshot(
@@ -490,10 +507,34 @@ def _learn(conn: sqlite3.Connection, imp: dict, line: dict, extra: dict, actor: 
         return None
     try:
         context = build_context(conn, imp["account_id"], line["ts"][:10], line["ts"][:10], imp.get("parser"))
+        last_rule = common.scalar(conn, "SELECT COALESCE(MAX(id), 0) FROM rules")
+        last_alias = common.scalar(conn, "SELECT COALESCE(MAX(id), 0) FROM person_aliases")
         saved = rules.save_draft(conn, base.learn_from_correction(snapshot, correction, context), actor)
     except NotImplementedError:
         return None
-    return saved[0] if saved else None
+    if not saved:
+        return None
+    return saved[0], saved[1], saved[1] > (last_rule if saved[0] == "rule" else last_alias)
+
+
+def _unlearn(conn: sqlite3.Connection, import_id: int, actor: str) -> None:
+    """Откат импорта убирает правила и алиасы, которые выучились на его ответах. Правило, которое уже
+    существовало и лишь обновилось, остаётся."""
+    for line in _lines(conn, import_id):
+        learned = json.loads(line["raw"]).get("learned")
+        if not learned:
+            continue
+        try:
+            if learned["kind"] == "rule":
+                if common.scalar(conn, "SELECT 1 FROM rules WHERE id=? AND origin='learned'", (learned["id"],)):
+                    rules.delete(conn, learned["id"], actor)
+            else:
+                owner = common.scalar(conn, "SELECT person_id FROM person_aliases WHERE id=? AND source='learned'",
+                                      (learned["id"],))
+                if owner:
+                    people.delete_alias(conn, owner, learned["id"], actor)
+        except ApiError:
+            log.warning("выученное при импорте %s не убрано: %s", import_id, learned)
 
 
 def discard(conn: sqlite3.Connection, import_id: int, actor: str) -> dict:
@@ -531,6 +572,7 @@ def rollback(conn: sqlite3.Connection, import_id: int, actor: str) -> dict:
             conn.execute("UPDATE debt_events SET client_id=client_id || ? WHERE id=?", (f":rb{import_id}", event_id))
     conn.execute("UPDATE operations SET statement_line_id=NULL, import_id=NULL, updated_at=?, version=version+1 "
                  "WHERE import_id=? AND source<>'import'", (timeutil.now_ts(), import_id))
+    _unlearn(conn, import_id, actor)
     for line in _lines(conn, import_id):
         if _clean_key(line["line_key"]) == line["line_key"]:
             conn.execute("UPDATE statement_lines SET line_key=? WHERE id=?",

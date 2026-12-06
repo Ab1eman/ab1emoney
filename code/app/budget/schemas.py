@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from typing import Annotated, Generic, Literal, TypeVar
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, SecretStr
 
 from budget.enums import (
     AccountKind, AuthMode, CalendarKind, Currency, DebtKind, HintCode, HintLevel, ImportDecision,
@@ -27,6 +27,21 @@ from budget.enums import (
 Money = int  # минорные единицы (тыйыны для KGS, центы для USD)
 RateE4 = Annotated[int, Field(gt=0)]
 TS = Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?\+06:00$")]
+
+
+def _to_bishkek(value: str) -> str:
+    """T1-8 (контракт §4.1): время с другим поясом (…Z, +05:00) переводится в +06:00."""
+    from budget import timeutil
+
+    try:
+        return timeutil.normalize_ts(value)
+    except ValueError as exc:
+        raise ValueError("нет такой даты") from exc
+
+
+# Время во входных моделях: любой пояс, в ядро приходит уже в +06:00
+TSIn = Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$"),
+                 AfterValidator(_to_bishkek)]
 Date = Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}$")]
 Month = Annotated[str, Field(pattern=r"^\d{4}-\d{2}$")]
 ClientId = Annotated[str, Field(min_length=8, max_length=80)]
@@ -66,10 +81,17 @@ class Ref(Out):
     id: int
 
 
+class IncomeRef(Ref):
+    """Ссылка предупреждения `income_maybe_received` (заявка FU): ожидание + уже записанная операция дохода,
+    которую можно привязать `POST /incomes/{id}/receive {operation_id}` без второй записи."""
+    operation_id: int
+    day: str
+
+
 class Warning_(Out):
     code: str                        # HintCode или 'fee_applied', 'rate_fallback', 'amount_unknown'
     text: str
-    ref: Ref | None = None
+    ref: Ref | IncomeRef | None = None
 
 
 class HealthOut(Out):
@@ -294,7 +316,7 @@ class AccountPatch(In):
 
 class SnapshotIn(In):
     """«На счёте сейчас столько» — фиксирует фактический остаток."""
-    ts: TS | None = None             # None = сейчас
+    ts: TSIn | None = None             # None = сейчас
     balance: Money                   # со знаком; кредитка: −использовано
     note: str | None = None
 
@@ -420,7 +442,7 @@ class TemplateIn(In):
 class TemplateUseIn(In):
     client_id: ClientId
     amount: Money | None = None      # если в шаблоне суммы нет — обязательно
-    ts: TS | None = None
+    ts: TSIn | None = None
     account_id: int | None = None
     comment: str | None = None
 
@@ -556,7 +578,7 @@ class OperationOut(Out):
 
 class OperationCreate(In):
     client_id: ClientId              # ключ идемпотентности: UUID с клиента
-    ts: TS | None = None             # None = сейчас
+    ts: TSIn | None = None             # None = сейчас
     account_id: int | None = None    # None = settings.default_account_id
     amount: Money                    # со знаком (§4.6 «Знаки»), в валюте currency, != 0
     currency: Currency | None = None  # None = валюта счёта; другая — ядро пересчитает по курсу
@@ -577,7 +599,7 @@ class OperationCreate(In):
 
 class OperationPatch(In):
     version: int
-    ts: TS | None = None
+    ts: TSIn | None = None
     account_id: int | None = None
     amount: Money | None = None
     currency: Currency | None = None  # только вместе с amount; None = валюта счёта
@@ -626,7 +648,7 @@ class SplitPart(In):
 class SplitIn(In):
     """POST /operations/split (волна 6, §4.21): одна трата на нескольких."""
     client_id: ClientId
-    ts: TS | None = None
+    ts: TSIn | None = None
     account_id: int | None = None        # None = settings.default_account_id
     amount: Annotated[int, Field(gt=0)]  # сколько заплатил всего, в валюте счёта
     category_id: int | None = None       # категория моей доли (нужна, если моя доля > 0)
@@ -682,6 +704,11 @@ class QuickDraft(Out):
     category_alternatives: list[int] = []   # ещё 3–5 вероятных категорий для кнопок
     person_candidates: list[int] = []       # если имя неоднозначно
     missing: list[str] = []          # каких полей не хватает: 'amount', 'category_id', 'person_id'
+    # волна 2 потока T (FP): дата из текста («вчера», «30.11»), новый человек по имени, счёт «куда» у перевода
+    ts: TS | None = None             # T1-6 / T5-2: None = сейчас
+    new_person: str | None = None    # T5-4: имя человека, которого ещё нет (person_id = None)
+    counter_account_id: int | None = None  # T1-5: «отложил 1000» — счёт накоплений
+    counter_amount: Money | None = None    # T1-5: на накопления в другой валюте — сколько придёт (курс дня)
 
 
 class QuickParseOut(Out):
@@ -926,7 +953,7 @@ class DebtsOut(Out):
 class DebtOperationIn(In):
     """Создать вместе с событием и движение денег на счёте."""
     account_id: int | None = None
-    ts: TS | None = None
+    ts: TSIn | None = None
     fee: Money | None = None         # как в OperationCreate
     credit_fee: bool | None = None   # как в OperationCreate
 
@@ -952,6 +979,7 @@ class DebtEventPatch(In):
     includes_fee: bool | None = None
     comment: str | None = None
     operation_ids: list[int] | None = None
+    sync_operation: bool = True      # T1-12: сумма и дата едут и в операцию этой записи (если она одна)
 
 
 class DebtEventCreated(Out):
@@ -1116,7 +1144,7 @@ class ReceiveIncomeIn(In):
     account_id: int | None = None
     amount: Money | None = None           # None = как ожидалось
     currency: Currency | None = None      # в чём amount; None = валюта счёта
-    ts: TS | None = None
+    ts: TSIn | None = None
 
 
 class GoalOut(Out):
@@ -1571,10 +1599,12 @@ class AvgSpend(Out):
 class ForecastOut(Out):
     """«На руках» — §6.4. Все суммы KGS, тыйыны."""
     month: Month
-    as_of: TS
+    as_of: TS                        # момент остатков: сейчас, у прошедшего месяца — его конец (T4-13)
     days_left: int                   # включая сегодня
     rate: RateOut
     balances: ForecastBlock          # + остатки (кроме кредиток)
+    balances_excluded: int = 0       # T4-2: сколько счетов (не кредиток) выключено из прогноза
+    balances_note: str | None = None  # T4-2: «Остатки счетов не учитываются» — тихая строка, без призыва включить
     incomes: ForecastBlock           # + ещё не пришедшие доходы месяца
     returns: ForecastBlock           # + ожидаемые возвраты долгов
     obligations: ForecastBlock       # − ещё не оплаченные обязательные платежи
@@ -1653,8 +1683,8 @@ class RuleIn(In):
     direction: Literal["in", "out", "any"] = "any"
     amount_min: Money | None = None
     amount_max: Money | None = None
-    ts_from: TS | None = None
-    ts_to: TS | None = None
+    ts_from: TSIn | None = None
+    ts_to: TSIn | None = None
     set_type: OpType | None = None
     set_category_id: int | None = None
     set_person_id: int | None = None

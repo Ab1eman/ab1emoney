@@ -22,7 +22,7 @@ from budget import money, timeutil
 from budget.bot import drafts, keyboards, reminders, statements, views
 from budget.bot.fmt import MAX_MESSAGE, split_text    # noqa: F401 — split_text раньше брали отсюда
 from budget.bot.session import BAD_LINK, PAYLOAD, Context, Gate
-from budget.errors import ApiError
+from budget.errors import ApiError, ErrorCode
 from budget.scope import BudgetCtx
 from budget.services import debts, imports, rates, settings
 
@@ -83,6 +83,7 @@ def build_router(ctx: Context) -> Router:
     gate = Gate(ctx)
     router.message.outer_middleware(gate)
     router.callback_query.outer_middleware(gate)
+    router.edited_message.outer_middleware(gate)
 
     async def current(message: Message, *, write: bool = False) -> BudgetCtx | None:
         """Активный бюджет автора сообщения. None — уже ответили, почему нельзя."""
@@ -107,8 +108,11 @@ def build_router(ctx: Context) -> Router:
     async def invite(message: Message):
         try:
             accepted = await ctx.accept(message)
-        except ApiError:
-            await reply(message, BAD_LINK)                     # одна фраза на все случаи; токен никуда не пишем
+        except ApiError as exc:
+            # неверная, просроченная, чужая ссылка — одна фраза; понятные отказы ядра (уже есть вход, лимит
+            # попыток) показываем как есть (T5-12, T5-21). Токен никуда не пишем
+            known = exc.code in (ErrorCode.IN_USE, ErrorCode.RATE_LIMITED)
+            await reply(message, exc.message if known else BAD_LINK)
             return
         if accepted is None:
             return
@@ -190,17 +194,17 @@ def build_router(ctx: Context) -> Router:
         budget = await current(message)
         if budget is None:
             return
-        await show(message, budget, await ctx.read(budget, views.today_text))
+        await show(message, budget, await ctx.read(budget, lambda c: views.today_text(c, budget.role == "viewer")))
 
     @router.message(Command("debts"))
     async def debts_(message: Message):
         budget = await current(message)
         if budget is None:
             return
-        await show(message, budget, await ctx.read(budget, views.debts_text))
+        await show(message, budget, await ctx.read(budget, lambda c: views.debts_text(c, budget.role == "viewer")))
 
     async def show_person(message: Message, budget: BudgetCtx, person_id: int):
-        text, owes = await ctx.read(budget, lambda c: views.person_text(c, person_id))
+        text, owes = await ctx.read(budget, lambda c: views.person_text(c, person_id, budget.role == "viewer"))
         button = owes and budget.role == "owner"                   # тексты напоминаний — только владельцу (§4)
         await show(message, budget, text, keyboards.remind(budget.public_id, person_id) if button else None)
 
@@ -274,7 +278,7 @@ def build_router(ctx: Context) -> Router:
             await ctx.ensure_months(budget, views.months_to_prepare())
             period = (await ctx.read(budget, lambda c: settings.get(c, "digest")))["period"]
             own = budget.role == "owner"
-            await show(message, budget, await ctx.read(budget, lambda c: views.digest(c, period, with_hints=own)))
+            await show(message, budget, await ctx.read(budget, lambda c: views.digest(c, period, with_hints=own, hide=budget.role == "viewer")))
             return
         if arg in ("daily", "weekly", "off"):
             def run(conn):
@@ -301,7 +305,7 @@ def build_router(ctx: Context) -> Router:
         if markup:
             await reply(message, "Приложение:", markup)
         else:
-            await reply(message, "Адрес приложения не задан (WEBAPP_URL, нужен https).")
+            await reply(message, "Приложение пока недоступно — напиши администратору, чтобы открыл доступ.")
 
     # -------------------------------------------------------------- свободный текст
     @router.message(F.text.startswith("/"))
@@ -368,6 +372,11 @@ def build_router(ctx: Context) -> Router:
     async def other(message: Message):
         await reply(message, "Понимаю только текст и выписки файлом. /help")
 
+    @router.edited_message()
+    async def edited(message: Message):
+        # T5-20: правку уже отправленного текста не применяем (карточка могла быть сохранена) — говорим об этом
+        await reply(message, "Исправление сообщения не вижу — пришли запись заново новым сообщением.")
+
     # -------------------------------------------------------------- выбор бюджета
     @router.callback_query(F.data.regexp(r"^b:b[a-z2-7]{12}$"))
     async def budget_button(query: CallbackQuery):
@@ -433,7 +442,7 @@ def build_router(ctx: Context) -> Router:
             if action == "grp" and value.isdigit():
                 return views.card(conn, draft), keyboards.group(conn, draft, int(value)), ""
             if action != "back":
-                if action != "typ" and not value.isdigit():
+                if action not in ("typ", "newp") and not value.isdigit():
                     raise drafts.DraftError("Неизвестная кнопка.")
                 draft = drafts.edit(conn, draft, action, value)
             return views.card(conn, draft), keyboards.main(conn, draft), ""

@@ -6,17 +6,21 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from datetime import date, datetime, timedelta
+from datetime import time as dtime
 from decimal import Decimal
 
-from budget import personal, timeutil
+from budget import money, personal, timeutil
 from budget.importer.accounts import card_tails, in_order
-from budget.services import accounts, categories, common, debts, operations, people, settings
+from budget.schemas import QuickDraft
+from budget.services import accounts, categories, common, debts, operations, people, rates, settings
 
 NUMBER = r"\d{1,3}(?:[  ]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?"
 AMOUNT_RE = re.compile(
-    rf"(?<![\w.,])(?P<pre>\$\s?)?(?P<num>{NUMBER})(?:\s?(?P<mult>тысяч[аи]?|тыс\.?|к|k))?(?![\w])"
-    r"(?:\s?(?P<post>\$|usd|долл(?:ар(?:а|ов)?)?|бакс(?:а|ов)?|сом(?:а|ов)?|с)(?![\w]))?", re.IGNORECASE)
+    rf"(?<![\w.,])(?P<pre>\$\s?)?(?P<num>{NUMBER})(?:\s?(?P<mult>тысяч[аи]?|тыс\.?|к|k))?"
+    r"(?:\s?(?P<post>\$|usd|долл(?:ар(?:а|ов)?)?|бакс(?:а|ов)?|сом(?:а|ов)?|руб(?:лей|ля)?\.?|с|р))?(?![\w])", re.IGNORECASE)
 USD_MARKS = ("$", "usd", "долл", "бакс")
+MAX_UNITS = 10_000_000          # сумма больше (10 млн) — не сумма: телефон, номер счёта, опечатка (T5-15)
 PREPOSITIONS = ("с", "со", "из", "на", "в", "по")
 
 TAKE_RE = re.compile(r"\b(?:взял[аи]?|занял[аи]?)\s+(?:в\s+долг\s+)?у\b|\bвзял[аи]?\s+в\s+долг\b")
@@ -78,6 +82,111 @@ def _low(text: str) -> str:
     return text.lower().replace("ё", "е")
 
 
+# ------------------------------------------------------------------ когда: «вчера», «05.12», «3 декабря», «в 12:30»
+DAY_WORDS = {"позавчера": -2, "вчера": -1, "сегодня": 0}
+MONTHS = (("янв(?:аря)?", 1), ("фев(?:раля)?", 2), ("мар(?:та)?", 3), ("апр(?:еля)?", 4), ("ма[йя]", 5),
+          ("июн[ья]?", 6), ("июл[ья]?", 7), ("авг(?:уста)?", 8), ("сен(?:тября)?", 9), ("окт(?:ября)?", 10),
+          ("ноя(?:бря)?", 11), ("дек(?:абря)?", 12))
+REL_RE = re.compile(r"(?<!\w)(позавчера|вчера|сегодня)(?!\w)")
+WORD_DATE_RE = re.compile(r"(?<![\w.,:/])(?P<d>\d{1,2})\s+(?P<mon>" + "|".join(f"(?P<m{n}>{p})" for p, n in MONTHS) +
+                          r")\.?(?!\w)(?:\s+(?P<y>20[2-3]\d)(?!\d))?")
+NUM_DATE_RE = re.compile(r"(?<![\w.,:/])(?P<d>\d{1,2})[./](?P<m>\d{1,2})(?:[./](?P<y>\d{4}|\d{2}))?(?![\w]|[.,/]\d)")
+TIME_RE = re.compile(r"(?<![\w.:])(?:в\s+)?(?P<h>[01]?\d|2[0-3]):(?P<mi>[0-5]\d)(?![\w:])")
+
+
+def _real_date(day: int, month: int, year: int | None, today: date) -> date | None:
+    try:
+        if year:
+            return date(year, month, day)
+        found = date(today.year, month, day)
+        # «30.12», написанное в январе, — прошлый год; ближайшая дата вперёд («5.12» первого декабря) — этот
+        return found if found - today <= timedelta(days=180) else date(today.year - 1, month, day)
+    except ValueError:
+        return None
+
+
+def _when_spans(low: str) -> list[tuple[int, int, str, object]]:
+    """Где в тексте сказано «когда». → [(начало, конец, 'day'|'time', значение)] по порядку в тексте.
+    'day' — date, 'time' — (час, минута), 'bad' — несуществующая дата («31.02»; «12.50» — это сумма, не дата)."""
+    found: list[tuple[int, int, str, object]] = []
+    today = timeutil.today()
+    for m in REL_RE.finditer(low):
+        found.append((m.start(), m.end(), "day", today + timedelta(days=DAY_WORDS[m.group(1)])))
+    for m in WORD_DATE_RE.finditer(low):
+        month = next(n for _, n in MONTHS if m.group(f"m{n}"))
+        day = _real_date(int(m["d"]), month, int(m["y"]) if m["y"] else None, today)
+        if day:
+            found.append((m.start(), m.end(), "day", day))
+    for m in NUM_DATE_RE.finditer(low):
+        rest = low[:m.start()] + " " + low[m.end():]
+        both_padded = len(m["d"]) == 2 and len(m["m"]) == 2
+        if not (m["y"] or both_padded or any(True for _ in AMOUNT_RE.finditer(rest))):
+            continue                        # «кофе 5.12» — это сумма, а не 5 декабря
+        year = int(m["y"]) + (2000 if len(m["y"]) == 2 else 0) if m["y"] else None
+        day = _real_date(int(m["d"]), int(m["m"]), year, today)
+        if day:
+            found.append((m.start(), m.end(), "day", day))
+        elif 1 <= int(m["d"]) <= 31 and 1 <= int(m["m"]) <= 12:
+            found.append((m.start(), m.end(), "bad", m.group(0)))       # «31.02»: похоже на дату, но такой нет (T5-R5)
+    for m in TIME_RE.finditer(low):
+        found.append((m.start(), m.end(), "time", (int(m["h"]), int(m["mi"]))))
+    found.sort(key=lambda x: (x[0], x[1]))
+    out: list[tuple[int, int, str, object]] = []
+    for span in found:                       # пересекающиеся куски — берём первый
+        if not out or span[0] >= out[-1][1]:
+            out.append(span)
+    return out
+
+
+def extract_when(text: str) -> tuple[str, str | None]:
+    """→ (текст без слов про время, 'YYYY-MM-DDTHH:MM:SS+06:00' | None). None — «сейчас».
+
+    Только дата — полдень этого дня (так же делает интерфейс); только время — сегодня. Несуществующая
+    дата («31.02») остаётся в тексте как была."""
+    low = _low(text)
+    today = timeutil.today()
+    day: date | None = None
+    clock: tuple[int, int] | None = None
+    cut: list[tuple[int, int]] = []
+    for start, end, kind, value in _when_spans(low):
+        if kind == "day" and day is None:
+            day = value
+        elif kind == "time" and clock is None:
+            clock = value
+        else:
+            continue
+        cut.append((start, end))
+    if not cut:
+        return text, None
+    for start, end in reversed(cut):
+        text = text[:start] + " " + text[end:]
+    text = re.sub(r"\s{2,}", " ", text).strip()
+    if day is None:
+        day = today
+    if clock is None:
+        if day == today:
+            return text, None
+        clock = (12, 0)
+    return text, timeutil.to_ts(datetime.combine(day, dtime(*clock)))
+
+
+def cut_bad_dates(text: str) -> tuple[str, list[str]]:
+    """«31.02 300 кофе» → («300 кофе», ['31.02']): несуществующая дата не сумма и не текст записи (T5-R5)."""
+    low = _low(text)
+    bad = [(a, b) for a, b, kind, _ in _when_spans(low) if kind == "bad"]
+    for a, b in reversed(bad):
+        text = text[:a] + " " + text[b:]
+    return re.sub(r"\s{2,}", " ", text).strip(), [low[a:b] for a, b in bad]
+
+
+def _mask_when(text: str) -> str:
+    """Слова про время заменены пробелами той же длины (позиции остаются прежними)."""
+    low = _low(text)
+    for start, end, _kind, _value in reversed(_when_spans(low)):
+        text = text[:start] + " " * (end - start) + text[end:]
+    return text
+
+
 class _Income:
     """Слова про доходы: общие плюс свои из personal.json (income: trigger, words, salary_category, choices)."""
 
@@ -132,17 +241,41 @@ def account_words(conn: sqlite3.Connection) -> dict[str, str]:
     return words
 
 
+def _units(m: re.Match) -> Decimal:
+    """Сумма из совпадения AMOUNT_RE в основных единицах (сом / доллары)."""
+    value = Decimal(re.sub(r"[\s\u00a0\u202f]", "", m["num"]).replace(",", "."))
+    return value * 1000 if m["mult"] else value
+
+
+COUNT_AFTER = re.compile(r"\s*(?:чел(?:овек[а]?)?\b|персон\w*|людей\b|гост(?:я|ей|и)\b|друзей\b|двоих|троих|\s[xх×]\b)")
+COUNT_BEFORE = re.compile(r"(?:^|\W)[xх×*]\s?$")
+
+
+def _is_count(text: str, m: re.Match) -> bool:
+    """«2 человека», «x2», «× 2»: число-счётчик без валюты — не сумма (T6-R3)."""
+    if m["pre"] or m["post"] or m["mult"]:
+        return False
+    return bool(COUNT_AFTER.match(text, m.end("num")) or COUNT_BEFORE.search(text[:m.start()].lower()))
+
+
+def _has_rubles(text: str) -> bool:
+    return any(_low(m["post"] or "").startswith("руб") for m in AMOUNT_RE.finditer(text))
+
+
 def _amount(chunk: str, aliases: dict[str, str]) -> tuple[int | None, str | None, str]:
     """→ (сумма в минорных единицах, 'USD'/'KGS'/None, текст без суммы). Номера карт суммой не считаются."""
     matches = list(AMOUNT_RE.finditer(chunk))
+    if _has_rubles(chunk):          # «500 руб такси 2 человека»: рубли не сом, и другое число их не заменяет (T5-R3, T6-R3)
+        return None, None, chunk
     plain = [m for m in matches
-             if not (len(m["num"]) == 4 and m["num"] in aliases and not (m["pre"] or m["post"] or m["mult"]))]
+             if not _is_count(chunk, m)
+             and not (len(m["num"]) == 4 and m["num"] in aliases and not (m["pre"] or m["post"] or m["mult"]))
+             and not chunk[m.end():].lstrip().startswith("%")      # «5%» — процент, а не 5 сом (T5-14)
+             and _units(m) <= MAX_UNITS]                           # «99999999999» — не сумма (T5-15)
     if not plain:
         return None, None, chunk
     m = plain[0]
-    value = Decimal(m["num"].replace(" ", "").replace(" ", "").replace(",", "."))
-    if m["mult"]:
-        value *= 1000
+    value = _units(m)
     mark = _low(m["post"] or "")
     currency = None
     if m["pre"] or any(mark.startswith(x) for x in USD_MARKS):
@@ -156,17 +289,71 @@ def _amount(chunk: str, aliases: dict[str, str]) -> tuple[int | None, str | None
     return int(value * 100), currency, (chunk[:start] + " " + chunk[end:]).strip()
 
 
-def _starts_entry(piece: str, aliases: dict[str, str]) -> bool:
-    """Есть ли в куске своя сумма. Хвост карты, дата, время, «2 дня» и числа меньше 10 без валюты — не сумма."""
-    low = _low(piece)
+def amount_problem(chunk: str) -> str | None:
+    """Почему в куске нет суммы, хотя число есть: 'unsupported_currency' («500 руб») или 'too_large' (> 10 млн)."""
+    if _has_rubles(_low(chunk)):
+        return "unsupported_currency"
+    for m in AMOUNT_RE.finditer(_low(chunk)):
+        if _units(m) > MAX_UNITS:
+            return "too_large"
+    return None
+
+
+def _sums(low: str, aliases: dict[str, str]) -> list[re.Match]:
+    """Совпадения-суммы в куске (уже в нижнем регистре). Хвост карты, дата, время, «2 дня», проценты,
+    числа меньше 10 без валюты и слишком большие числа — не сумма."""
+    out = []
     for m in AMOUNT_RE.finditer(low):
         marked = m["pre"] or m["post"] or m["mult"]
+        if _is_count(low, m):
+            continue
         if not marked and (m["num"] in aliases or NOT_A_SUM_AFTER.match(low, m.end("num"))
                            or low[:m.start()].endswith((":", "/"))):
             continue
-        if marked or Decimal(re.sub(r"\s", "", m["num"]).replace(",", ".")) >= 10:
-            return True
-    return False
+        if low[m.end():].lstrip().startswith("%") or _units(m) > MAX_UNITS or _low(m["post"] or "").startswith("руб"):
+            continue
+        if marked or _units(m) >= 10:
+            out.append(m)
+    return out
+
+
+def _starts_entry(piece: str, aliases: dict[str, str]) -> bool:
+    """Есть ли в куске своя сумма."""
+    return bool(_sums(_low(_mask_when(piece)), aliases))
+
+
+VERBISH = re.compile("|".join((LEND_RE.pattern, TAKE_RE.pattern, RETURN_RE.pattern, SAVE_RE.pattern,
+                               FOUND_RE.pattern, rf"\b(?:{INCOME_WORDS})\b")))
+
+
+def split_plain(piece: str, aliases: dict[str, str]) -> list[str]:
+    """«350 кофе 17 автобус» и «кофе 350 такси 200» — две записи без запятой (T1-7).
+
+    Делим только в двух ясных видах: каждая запись начинается с суммы («350 кофе 17 автобус») или каждая
+    кончается ею («кофе 350 такси 200»), и у каждой есть своё слово. Со словами «дал», «вернул», «зп»… не
+    делим: там вторая сумма чаще часть той же записи («дал 3000 вернёт 5000»)."""
+    masked = _mask_when(piece)
+    low = _low(masked)
+    if VERBISH.search(low):
+        return [piece]
+    sums = _sums(low, aliases)
+    if len(sums) < 2:
+        return [piece]
+    letters = re.compile(r"[^\W\d_]")
+    if not letters.search(masked[:sums[0].start()]):
+        cuts = [m.start() for m in sums[1:]]
+    elif not letters.search(masked[sums[-1].end():]):
+        cuts = [m.end() for m in sums[:-1]]
+    else:
+        return [piece]
+    bounds = [0, *cuts, len(piece)]
+    parts = [piece[a:b].strip() for a, b in zip(bounds, bounds[1:])]
+    for part in parts:
+        low_part = _low(_mask_when(part))
+        words = [w for w in re.findall(r"[^\W\d_]{3,}", low_part) if w not in aliases and w not in PREPOSITIONS]
+        if not words or not _sums(low_part, aliases):
+            return [piece]
+    return parts
 
 
 def split_by_commas(chunk: str, aliases: dict[str, str]) -> list[str]:
@@ -276,7 +463,7 @@ def _prefix_hit(words: list[str], target: str) -> bool:
 
 
 def _categories_for(conn: sqlite3.Connection, remainder: str, chunk: str, signed: int | None,
-                    account_id: int | None) -> list[tuple[int, float]]:
+                    account_id: int | None, ts: str | None = None) -> list[tuple[int, float]]:
     """Категории расхода по убыванию доверия: правила → шаблоны → названия и подсказки → история."""
     from budget.importer import rule_matches
     from budget.services import rules
@@ -294,8 +481,10 @@ def _categories_for(conn: sqlite3.Connection, remainder: str, chunk: str, signed
     if text:
         for rule in common.rows(conn, "SELECT * FROM rules WHERE active=1 AND field='any' AND "
                                       "set_category_id IS NOT NULL ORDER BY priority, id"):
-            if rule_matches(rules.to_ref(rule), counterparty=text, description=chunk, amount=signed or -1,
-                            account_id=account_id or 0, ts=timeutil.now_ts()):
+            # правила написаны под банковский текст («^Азия»), а в быстром вводе пишут «азия» — пробуем три написания
+            if any(rule_matches(rules.to_ref(rule), counterparty=variant, description=chunk, amount=signed or -1,
+                                account_id=account_id or 0, ts=ts or timeutil.now_ts())
+                   for variant in dict.fromkeys((text, text[:1].upper() + text[1:], text.upper()))):
                 add(rule["set_category_id"], 0.9)
         for t in common.rows(conn, "SELECT * FROM templates WHERE is_archived=0 AND category_id IS NOT NULL "
                                    "AND type='expense' ORDER BY use_count DESC, sort"):
@@ -327,13 +516,107 @@ def _frequent(conn: sqlite3.Connection) -> list[int]:
         "LIMIT 8")]
 
 
+NOT_NAMES = {"займ", "заем", "взаймы", "деньги", "денег", "сом", "сомов", "налом", "наличкой", "наличные", "долг"}
+
+
+CONSONANTS = "бвгджзклмнпрстфхцчшщ"
+
+
+def _nominative(name: str, case: str = "dat") -> str:
+    """Имя из падежа → именительный, только там, где форма очевидна; иначе — как написано (пользователь поправит).
+
+    case: «dat» — «дал Саше / Нурлану / Марии»; «gen» — «взял у Бакыта / Алины»; «acc» — «за Марину / Нурлана»;
+    «nom» — «Саша вернул»: уже именительный, не трогаем."""
+    low = _low(name)
+    n = len(low)
+    if case == "nom" or n < 4:
+        return name
+    cut = name[:-1]
+    if low.endswith("ии"):                                   # Марии → Мария (любой падеж)
+        return cut + "я"
+    if case == "gen":
+        if low.endswith(("ши", "жи", "чи", "щи")):          # Саши → Саша
+            return cut + "а"
+        if low.endswith("ы") and low[-2] in CONSONANTS:      # Алины → Алина
+            return cut + "а"
+        if low.endswith("а") and low[-2] in CONSONANTS:      # Бакыта → Бакыт (у такого имени в родительном нет -ы)
+            return cut
+        if low.endswith("ея") or low.endswith("ия"):         # Андрея → Андрей, Дмитрия → Дмитрий
+            return cut + "й"
+        return name
+    if case == "acc":
+        if low.endswith(("шу", "жу", "чу", "щу")):          # Сашу → Саша
+            return cut + "а"
+        if low.endswith("у") and low[-2] in CONSONANTS:      # за Марину → Марина (мужское «за Нурлана» — ниже)
+            return cut + "а"
+        if low.endswith("а") and low[-2] in CONSONANTS:      # за Нурлана → Нурлан
+            return cut
+        if low.endswith(("ею", "ию")):
+            return cut + "й"
+        return name
+    # дательный
+    if low.endswith(("ше", "же", "че", "ще")):               # Саше → Саша
+        return cut + "а"
+    if low.endswith(("шу", "жу", "чу", "щу")):
+        return cut + "а"
+    if low.endswith("е") and low[-2] in CONSONANTS:          # Марине → Марина, Тамаре → Тамара
+        return cut + "а"
+    if low.endswith(("ею", "ию")):                           # Андрею → Андрей, Дмитрию → Дмитрий
+        return cut + "й"
+    if low.endswith("ю") and low[-2] in CONSONANTS:          # Игорю → Игорь
+        return cut + "ь"
+    if low.endswith("у") and low[-2] in CONSONANTS:          # Нурлану → Нурлан, Арману → Арман
+        return cut
+    return name
+
+
+def _new_name(words: list[str]) -> tuple[int, str] | None:
+    """Слово, похожее на имя человека, которого ещё нет в людях: с большой буквы или сразу рядом с глаголом
+    («дал Саше», «Саша вернул»). → (номер слова, имя) или None."""
+    for i, w in enumerate(words):
+        bare = re.sub(r"^[^\w]+|[^\w]+$", "", w)
+        low = _low(bare)
+        if len(low) < 3 or not re.fullmatch(r"[^\W\d_]+(?:-[^\W\d_]+)?", bare):
+            continue
+        if low in PREPOSITIONS or low in NOT_NAMES or VERB_WORDS.match(low) or low in ("за", "от") \
+                or any(re.match(pattern, low) for pattern, _ in KEYWORDS) or re.fullmatch(INCOME_WORDS, low):
+            continue
+        near_verb = (i > 0 and (bool(VERB_WORDS.match(_bare(words[i - 1]))) or _bare(words[i - 1]) in ("у", "за", "от"))) \
+            or (i + 1 < len(words) and bool(VERB_WORDS.match(_bare(words[i + 1]))))
+        if bare[:1].isupper() or near_verb:
+            before = _bare(words[i - 1]) if i > 0 else ""
+            after_verb = i + 1 < len(words) and bool(VERB_WORDS.match(_bare(words[i + 1])))
+            before_verb = i > 0 and bool(VERB_WORDS.match(before))
+            case = ("nom" if after_verb and not before_verb and before not in ("у", "за", "от") else
+                    "gen" if before in ("у", "от") else "acc" if before == "за" else "dat")
+            return i, _nominative(bare[:1].upper() + bare[1:], case)
+    return None
+
+
+def _saving_counter_amount(conn: sqlite3.Connection, amount: int, currency: str | None, source: dict, target: dict,
+                           day: str) -> int | None:
+    """«Отложил»: сколько придёт на накопления, если валюты счетов разные — по курсу дня, как в интерфейсе (T1-5).
+    None — валюта одна, пересчёт не нужен."""
+    if source["currency"] == target["currency"]:
+        return None
+    size = abs(amount)                                   # в валюте, в которой написали
+    if (currency or source["currency"]) == target["currency"]:
+        return size                                      # «отложил $20» — на накопления пришло ровно $20
+    if target["currency"] == "USD":
+        return money.div_round(size * money.RATE_SCALE, rates.rate_e4(conn, "USD", day))
+    return money.to_kgs(size, rates.rate_e4(conn, source["currency"], day))
+
+
 def _draft(conn: sqlite3.Connection, chunk: str, default_account: int | None, roster: _People,
            aliases: dict[str, str], incomes: _Income) -> dict | None:
-    value, currency, rest = _amount(chunk, aliases)
+    body, ts = extract_when(chunk)            # «вчера», «05.12», «3 декабря», «в 12:30» (T5-2, T5-3, T1-6)
+    body, bad_dates = cut_bad_dates(body)     # «31.02» — ошибка с пояснением, а не сумма 31,02 (T5-R5)
+    value, currency, rest = _amount(body, aliases)
     words, account_code = _strip_account(_words(rest), aliases)
-    low_chunk = _low(chunk)
+    low_chunk = _low(body)
     candidates, name_words = roster.find(words)
     person_id = candidates[0] if len(candidates) == 1 else None
+    new_name = None if candidates else _new_name(words)      # «дал Саше 3000», а Саши в людях нет (T5-4)
 
     op_type, sign, confidence, missing, category_id = "expense", -1, 0.9, [], None
     alternatives: list[int] = []
@@ -363,7 +646,7 @@ def _draft(conn: sqlite3.Connection, chunk: str, default_account: int | None, ro
             op_type, sign = "expense", 1          # возврат от магазина
         else:
             op_type, sign = "loan_back", 1
-    elif words and _bare(words[0]) == "за" and 1 in name_words:
+    elif words and _bare(words[0]) == "за" and (1 in name_words or (new_name and new_name[0] == 1)):
         op_type, verb = "for_other", "for"
     elif incomes.trigger.search(low_chunk):
         op_type, sign, verb = "income", 1, "income"
@@ -374,6 +657,12 @@ def _draft(conn: sqlite3.Connection, chunk: str, default_account: int | None, ro
     if op_type == "income" and person_id and debts.owed(conn, person_id)[0] >= debts.DUST \
             and not any(re.search(p, low_chunk) for p, _ in incomes.by_word):
         op_type, confidence = "loan_back", 0.7
+
+    new_person = None
+    if new_name and not candidates and op_type in ("loan_out", "loan_back", "for_other", "my_debt"):
+        new_person = new_name[1]
+    else:
+        new_name = None
 
     # счёт
     account = None
@@ -405,11 +694,16 @@ def _draft(conn: sqlite3.Connection, chunk: str, default_account: int | None, ro
     if value is None or value == 0:
         amount = None
         missing.append("amount")
+        if value is None and (reason := amount_problem(body)):
+            missing.append(reason)            # 'too_large' / 'unsupported_currency': бот и веб объяснят причину (T5-R6, R3)
+    if bad_dates:
+        missing.append("bad_date")
 
     # комментарий — то, что осталось после глагола, имени, счёта и суммы
     strip_name = op_type != "expense" or bool(person_id)
     left = [w for i, w in enumerate(words)
-            if not (strip_name and i in name_words) and not VERB_WORDS.match(_bare(w))]
+            if not (strip_name and i in name_words) and not (new_name and i == new_name[0])
+            and not VERB_WORDS.match(_bare(w))]
     while left and _bare(left[-1]) in (*PREPOSITIONS, "у", "за", "от"):
         left.pop()
     while left and _bare(left[0]) in ("у", "за", "от", "в"):
@@ -417,7 +711,7 @@ def _draft(conn: sqlite3.Connection, chunk: str, default_account: int | None, ro
     comment = " ".join(left).strip(" ,.-") or None
 
     if op_type == "expense":
-        ranked = _categories_for(conn, comment or "", chunk, amount, account["id"] if account else None)
+        ranked = _categories_for(conn, comment or "", body, amount, account["id"] if account else None, ts)
         if candidates and not ranked and not comment:
             ranked = []
         person = roster.rows.get(person_id) if person_id else None
@@ -441,8 +735,12 @@ def _draft(conn: sqlite3.Connection, chunk: str, default_account: int | None, ro
             confidence = 0.3
             missing.append("category_id")
         alternatives = [i for i, _ in ranked[1:]]
+        if not ranked:              # слово не узнали: первым вариантом «Прочее», дальше — что чаще всего пишут (T5-16)
+            other = categories.id_by_code(conn, "other.other")
+            if other:
+                alternatives.append(other)
         for ident in _frequent(conn):
-            if len(alternatives) >= 3:
+            if len(alternatives) >= (4 if not ranked else 3):
                 break
             if ident != category_id and ident not in alternatives:
                 alternatives.append(ident)
@@ -457,6 +755,22 @@ def _draft(conn: sqlite3.Connection, chunk: str, default_account: int | None, ro
             confidence = 0.6
             alternatives = [i for i in (categories.id_by_code(conn, c) for c in incomes.choices)
                             if i and i != category_id][:4]
+
+    counter_account_id = counter_amount = None
+    if op_type == "saving":          # куда откладываем: первый накопительный счёт (T1-5)
+        marks = ",".join("?" * len(operations.SAVINGS_KINDS))
+        candidates_ = common.rows(conn, f"SELECT * FROM accounts WHERE is_archived=0 AND kind IN ({marks}) "  # noqa: S608
+                                        "ORDER BY sort, id", operations.SAVINGS_KINDS)
+        # сначала накопительный счёт в той же валюте, что и счёт-источник: тогда пересчёт не нужен (T1-5)
+        target = next((a for a in candidates_ if account and a["currency"] == account["currency"]),
+                      candidates_[0] if candidates_ else None)
+        if target:
+            counter_account_id = target["id"]
+            if account and amount is not None:
+                counter_amount = _saving_counter_amount(conn, amount, currency, account, target,
+                                                        (ts or timeutil.now_ts())[:10])
+        else:
+            missing.append("counter_account_id")
 
     needs_person = op_type in ("loan_out", "loan_back", "for_other", "my_debt")
     ambiguous = len(candidates) > 1
@@ -475,11 +789,14 @@ def _draft(conn: sqlite3.Connection, chunk: str, default_account: int | None, ro
         has_person = person_id or (candidates[0] if candidates else None)
         fee = operations.auto_fee(account, op_type, amount, has_person, cat["code"] if cat else None) or None
 
-    return {"text": chunk, "type": op_type, "amount": amount, "currency": currency,
+    extra = {}
+    if "counter_amount" in QuickDraft.model_fields:      # поле в схеме появилось у FM (T1-5): сумма «куда пришло»
+        extra["counter_amount"] = counter_amount
+    return {**extra, "text": chunk, "type": op_type, "amount": amount, "currency": currency,
             "account_id": account["id"] if account else None, "category_id": category_id, "person_id": person_id,
             "merchant": None, "comment": comment, "fee": fee, "confidence": round(confidence, 2),
             "category_alternatives": alternatives, "person_candidates": candidates if ambiguous else [],
-            "missing": missing}
+            "missing": missing, "ts": ts, "new_person": new_person, "counter_account_id": counter_account_id}
 
 
 def parse(conn: sqlite3.Connection, text: str, account_id: int | None = None) -> dict:
@@ -488,7 +805,8 @@ def parse(conn: sqlite3.Connection, text: str, account_id: int | None = None) ->
         common.require_ref(conn, "accounts", account_id, "account_id")
     roster, aliases, incomes = _People(conn), account_words(conn), _Income()
     drafts, unparsed = [], []
-    parts = (part for line in SPLIT_RE.split(text) for part in split_by_commas(line, aliases))
+    parts = (one for line in SPLIT_RE.split(text) for part in split_by_commas(line, aliases)
+             for one in split_plain(part, aliases))
     for chunk in (c.strip() for c in parts):
         if not chunk:
             continue

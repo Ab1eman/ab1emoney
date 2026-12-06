@@ -28,6 +28,17 @@ def _ru(d: str | date) -> str:
     return f"{d.day:02d}.{d.month:02d}"
 
 
+def _som(x: int) -> str:
+    """T5-10: в напоминаниях — целые сомы с «сом» (половина — от нуля вверх, как fmt.som_round в боте)."""
+    whole = (abs(x) + 50) // 100 * 100
+    return money.format_som(-whole if x < 0 and whole else whole) + " сом"
+
+
+def _usd(cents: int) -> str:
+    """T5-10: доллары через запятую — «$4,99», «$100»."""
+    return "$" + money.format_som(cents)
+
+
 def _item(kind: str, on: str, title: str, text: str, amount, currency: str, amount_kgs, entity: str, ident: int,
           person_id: int | None = None) -> dict:
     return {"kind": kind, "date": on, "title": title, "text": text, "amount": amount, "currency": currency,
@@ -46,18 +57,20 @@ def events(conn: sqlite3.Connection, today: date | None = None, kinds: tuple[str
             if not due or due > t:
                 continue
             out = debts.promise_out(conn, p)
+            # T5-13: обещанное — не больше самого долга (переплатил или вернул — напоминать не о чем)
+            out["expected_amount"] = min(out["expected_amount"], max(debts.owed(conn, p["person_id"])[0], 0))
             if out["expected_amount"] < debts.DUST:
                 continue
             when = "сегодня" if due == t else f"срок прошёл {_ru(due)}"
             items.append(_item("promise", due, out["person_name"],
-                               f"{out['person_name']}: обещал вернуть {money.format_som(out['expected_amount'])} — {when}.",
+                               f"{out['person_name']}: обещал вернуть {_som(out['expected_amount'])} — {when}.",
                                out["expected_amount"], "KGS", out["expected_amount"], "promise", p["id"], p["person_id"]))
 
     if "income_start" in kinds or "income_end" in kinds:
         for e in common.rows(conn, "SELECT * FROM expected_incomes WHERE status='expected' AND "
                                    "(window_from IN (?, ?) OR window_to=?) ORDER BY window_from, id", (t, tm, t)):
             out = plan.income_out(conn, e)
-            amount = money.format_som(out["amount_kgs"]) if out["amount_kgs"] else "сумма не указана"
+            amount = _som(out["amount_kgs"]) if out["amount_kgs"] else "сумма не указана"
             if "income_start" in kinds and e["window_from"] in (t, tm):
                 when = "сегодня" if e["window_from"] == t else "завтра"
                 items.append(_item("income_start", e["window_from"], e["title"],
@@ -74,8 +87,8 @@ def events(conn: sqlite3.Connection, today: date | None = None, kinds: tuple[str
             if plan.due_in(ob, month) != tomorrow or plan.payment_state(conn, ob, month) in ("paid", "skipped"):
                 continue
             out = plan.obligation_out(conn, ob)
-            shown = (f"{money.format_som(out['amount_kgs'])}" if ob["currency"] == "KGS"
-                     else f"${ob['amount'] / 100:g} ≈ {money.format_som(out['amount_kgs'])}")
+            shown = (_som(out["amount_kgs"]) if ob["currency"] == "KGS"
+                     else f"{_usd(ob['amount'])} ≈ {_som(out['amount_kgs'])}")
             items.append(_item("obligation", tm, ob["title"], f"Завтра списание «{ob['title']}»: {shown}.",
                                ob["amount"], ob["currency"], out["amount_kgs"], "obligation", ob["id"]))
 
@@ -89,8 +102,8 @@ def events(conn: sqlite3.Connection, today: date | None = None, kinds: tuple[str
             pct = money.div_round(100 * used, acc["credit_limit"])
             if pct >= CREDIT_PCT:
                 items.append(_item("credit", t, acc["name"],
-                                   f"Кредитка «{acc['name']}» использована на {pct}%: {money.format_som(used)} из "
-                                   f"{money.format_som(acc['credit_limit'])}.", used, acc["currency"], used,
+                                   f"Кредитка «{acc['name']}» использована на {pct}%: {_som(used)} из "
+                                   f"{_som(acc['credit_limit'])}.", used, acc["currency"], used,
                                    "account", acc["id"]))
 
     order = {k: i for i, k in enumerate(KINDS)}

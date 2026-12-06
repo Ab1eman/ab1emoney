@@ -81,7 +81,7 @@ def make(ctx) -> Path | None:
 
     with ctx.db.read() as conn:
         keep = settings.get(conn, "backup_keep")
-    made = backup.create(ctx.db, ctx.folder, keep)               # обычная копия — заодно и в «Резервных копиях»
+    made = backup.create(ctx.db, ctx.folder, keep, ctx.personal_path)   # обычная копия — заодно и в «Резервных копиях»
     plain = ctx.folder / "backups" / made["name"]
     target = ctx.folder / "exports" / (made["name"].removesuffix(".zip") + ".ab1e")
     target.parent.mkdir(parents=True, exist_ok=True)

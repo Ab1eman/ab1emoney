@@ -55,6 +55,19 @@ def with_line_keys(account_code: str, rows: list[StatementRow]) -> list[Statemen
     return out
 
 
+# ------------------------------------------------------------------ особые строки выписки
+ENVELOPE = re.compile(r"Перевод с денежным конвертом\.\s*[+\d]*\s*/\s*(?P<name>[^/]+?)\s*/")
+# решение владельца 2026-12-06: билеты MTravel то «Путешествия», то «Партнёр прочее» — категорию всегда спрашиваем,
+# ни правилом, ни выученным правилом она не подставляется
+ALWAYS_ASK_CATEGORY = re.compile(r"MTravel|авиабилет", re.IGNORECASE)
+
+
+def envelope_name(description: str | None) -> str | None:
+    """«Перевод с денежным конвертом. 996… / Арман Т. / С днём рождения!» → «Арман Т.» (кому — в середине строки)."""
+    m = ENVELOPE.search(description or "")
+    return m["name"] if m else None
+
+
 # ------------------------------------------------------------------ имена
 def norm_alias(s: str) -> str:
     """§4.4: нижний регистр, ё→е, без ударений и всего, кроме букв и цифр."""

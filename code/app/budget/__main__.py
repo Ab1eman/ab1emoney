@@ -230,11 +230,13 @@ def cmd_restore(config: Config, args) -> int:
     if not archive.is_file():
         archive = ctx.folder / "backups" / args.zip
     try:
-        done = backup.restore(archive, ctx.folder)
+        done = backup.restore(archive, ctx.folder, ctx.personal_path)    # personal.json — файл этого бюджета
     except backup.RestoreError as exc:
         print(exc, file=sys.stderr)
         return 1
     print(f"Восстановил копию от {done['manifest'].get('created_at')}. Прежние данные — в {done['previous']}")
+    if done["personal_restored"]:
+        print(f"Личные правила разбора выписок (personal.json) вернул из копии: {ctx.personal_path}")
     return 0
 
 
@@ -277,14 +279,23 @@ def cmd_bot(config: Config, args) -> int:
 
 
 def cmd_decrypt_backup(config: Config, args) -> int:
-    """Зашифрованная копия из Telegram (.ab1e) → обычный zip копии (его принимает restore)."""
+    """Зашифрованная копия из Telegram (.ab1e) → обычный zip копии (его принимает restore).
+
+    Пароль: `--password-stdin` (одна строка со стандартного ввода) → переменная BUDGET_BACKUP_PASSWORD → вопрос в
+    терминале. В командной строке пароль не принимается (виден в списке процессов), T4-17."""
     import getpass
+    import os
 
     from budget.services import encrypted_backup
 
     source = Path(args.file)
     target = Path(args.out) if args.out else source.with_suffix(".zip")
-    password = getpass.getpass("Пароль копии: ")
+    if getattr(args, "password_stdin", False):
+        password = sys.stdin.readline().rstrip("\r\n")
+    elif os.environ.get("BUDGET_BACKUP_PASSWORD"):
+        password = os.environ["BUDGET_BACKUP_PASSWORD"]
+    else:
+        password = getpass.getpass("Пароль копии: ")
     try:
         target.write_bytes(encrypted_backup.decrypt(source.read_bytes(), password))
     except encrypted_backup.WrongPassword as exc:
@@ -369,6 +380,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("decrypt-backup", help="расшифровать копию из Telegram (.ab1e) в обычный zip")
     p.add_argument("file")
     p.add_argument("--out", help="куда положить zip (по умолчанию рядом)")
+    p.add_argument("--password-stdin", action="store_true",
+                   help="пароль — одной строкой со стандартного ввода (иначе BUDGET_BACKUP_PASSWORD, иначе вопрос)")
     p.set_defaults(func=cmd_decrypt_backup)
     p = sub.add_parser("accounts", help="аккаунты: перенос базы до аккаунтов, откат, список бюджетов")
     p.add_argument("action", choices=("migrate", "rollback", "list"))

@@ -51,8 +51,23 @@ VIEW_HELP = """Этот бюджет тебе открыт только на п�
 /app — открыть приложение
 /help — эта справка"""
 
-ASK = {"amount": "Нет суммы — напиши ещё раз с суммой.", "type": "Кто кому вернул?",
+ASK = {"amount": "Нет суммы — напиши ещё раз с суммой.",
+       "too_large": "Слишком большая сумма — проверь, не лишние ли цифры, и напиши ещё раз.",
+       "unsupported_currency": "Рубли не поддерживаю — напиши в сомах или $.",
+       "bad_date": "Нет такой даты — проверь число и напиши ещё раз.", "type": "Кто кому вернул?",
        "person_id": "Кто это?", "account_id": "Какой счёт?", "category_id": "Какая категория?"}
+
+
+def problem_text(p: dict, first: str) -> str:
+    """Что сказать, когда записать нельзя. Причины «нет суммы» и «нет такой даты» приходят из разбора (T5-R3/R5/R6)."""
+    reasons = p.get("missing") or []
+    if first == "bad_date":
+        return ASK["bad_date"]
+    if first == "amount":
+        for reason in ("too_large", "unsupported_currency"):
+            if reason in reasons:
+                return ASK[reason]
+    return ASK[first]
 
 
 def _name(conn: sqlite3.Connection, table: str, ident: int | None, column: str = "name") -> str | None:
@@ -73,9 +88,11 @@ def card(conn: sqlite3.Connection, draft: dict) -> str:
     if p["amount"] is not None:
         line = f"Сумма: {fmt.amount(abs(p['amount']), p['currency'])}"
         if p["currency"] == "USD":
-            som = money.to_kgs(abs(p["amount"]), rates.rate_e4(conn, "USD", draft["created_at"][:10]))
+            som = money.to_kgs(abs(p["amount"]), rates.rate_e4(conn, "USD", drafts.when(draft)[:10]))
             line += f" (≈ {fmt.som(som)})"
         lines.append(line)
+    if p.get("ts"):
+        lines.append(f"Дата: {fmt.day(p['ts'][:10])}")
     if p["type"] in ("expense", "income"):
         lines.append(f"Категория: {_category(conn, p['category_id']) or 'не выбрана'}")
     account = _name(conn, "accounts", p["account_id"])
@@ -83,28 +100,38 @@ def card(conn: sqlite3.Connection, draft: dict) -> str:
     person = _name(conn, "people", p["person_id"], "display_name")
     if person:
         lines.append(f"Человек: {person}")
+    elif p.get("new_person"):
+        lines.append(f"Человек: «{p['new_person']}» — в людях такого нет")
     elif p["type"] in drafts.NEEDS_PERSON or p["person_candidates"]:
         lines.append("Человек: не выбран")
     if p["comment"]:
         lines.append(f"Комментарий: {p['comment']}")
     if p["type"] == "saving" and p["amount"] is not None and p["account_id"]:
-        target = drafts.savings_account(conn)
+        target = drafts.savings_account(conn, p)
         if target:
             source = common.row(conn, "SELECT * FROM accounts WHERE id=?", (p["account_id"],))
-            got = drafts.savings_amount(conn, p, source, target, draft["created_at"][:10])
+            got = drafts.savings_amount(conn, p, source, target, drafts.when(draft)[:10])
             tail = f" (≈ {fmt.amount(got, target['currency'])})" if got is not None else ""
             lines.append(f"Куда: {target['name']}{tail}")
-    if p["fee"] and p["amount"] is not None:
-        if p["type"] == "loan_out" and settings.get(conn, "loan_fee_to_debt"):
-            lines.append(f"С кредитки +3% = {fmt.amount(p['fee'], p['currency'])}; "
-                         f"в долг: {fmt.amount(abs(p['amount']) + p['fee'], p['currency'])}")
+    if p.get("fee_possible") and p["amount"] is not None:
+        acc = common.row(conn, "SELECT transfer_fee_bp FROM accounts WHERE id=?", (p["account_id"],)) \
+            if p["account_id"] else None
+        pct = f"{acc['transfer_fee_bp'] / 100:g}%" if acc else "3%"
+        if p["fee"]:
+            if p["type"] == "loan_out" and settings.get(conn, "loan_fee_to_debt"):
+                lines.append(f"Кредитные средства +{pct}: да. Комиссия {fmt.amount(p['fee'], p['currency'])}, "
+                             f"в долг: {fmt.amount(abs(p['amount']) + p['fee'], p['currency'])}")
+            else:
+                lines.append(f"Кредитные средства +{pct}: да. Комиссия {fmt.amount(p['fee'], p['currency'])}, "
+                             f"со счёта спишется {fmt.amount(abs(p['amount']) + p['fee'], p['currency'])}")
         else:
-            lines.append(f"Комиссия: {fmt.amount(p['fee'], p['currency'])} (своими деньгами — бесплатно)")
+            lines.append(f"Кредитные средства +{pct}: нет — свои деньги, без комиссии.")
     need = drafts.missing(p)
     if need:
-        lines += ["", ASK[need[0]]]
+        lines += ["", problem_text(p, need[0])]
         if need[0] == "person_id":
-            lines.append("Нет в кнопках — заведи человека в приложении.")
+            lines.append("Нужного нет — можно завести нового кнопкой." if p.get("new_person")
+                         else "Нет в кнопках — заведи человека в приложении.")
     elif p["confidence"] < 0.7 and p["type"] in ("expense", "income"):
         lines += ["", "Не уверен в категории — проверь."]
     return "\n".join(lines)
@@ -128,6 +155,16 @@ def operation_line(op: dict) -> str:
     return " · ".join(parts)
 
 
+def _warning_text(w: dict) -> str:
+    """Текст ядра про комиссию с кредитки: в боте «своими деньгами» — это кнопка на карточке (T5-R7)."""
+    if w.get("code") != "fee_applied":
+        return w["text"]
+    first = w["text"].split(". ")[0].rstrip(".") + "."
+    tail = " Добавил к долгу." if "Добавил к долгу" in w["text"] else ""
+    return (f"{first}{tail} Если деньги свои — отмени запись и на новой карточке выключи "
+            "«Кредитные средства»: комиссии не будет.")
+
+
 def recorded(conn: sqlite3.Connection, result: dict) -> str:
     lines = [f"Записал: {operation_line(result['operation'])}"]
     event = result["debt_event"]
@@ -136,9 +173,11 @@ def recorded(conn: sqlite3.Connection, result: dict) -> str:
         name = result["operation"]["person_name"]
         if mine >= debts.DUST:
             lines.append(f"{name}: я должен {fmt.som(mine)}")
+        elif to_me <= -debts.DUST:
+            lines.append(f"{name}: переплатил мне {fmt.som(-to_me)}")      # T5-13: не «должен мне −2 000»
         else:
             lines.append(f"{name}: должен мне {fmt.som(to_me)}")
-    lines += [w["text"] for w in result["warnings"]]
+    lines += [_warning_text(w) for w in result["warnings"]]
     return "\n".join(lines)
 
 
@@ -156,6 +195,7 @@ def onhand(conn: sqlite3.Connection, month: str) -> str:
         f"В день: {fmt.som_round(f['spendable_per_day'])} (дней осталось: {f['days_left']})",
         "",
         f"Остатки на счетах: {fmt.som_round(f['balances']['total'])}",
+        *([f"({f['balances_note'].lower()})"] if f.get("balances_note") else []),
         f"Ждём доходы: {fmt.som_round(f['incomes']['total'])}",
         f"Ждём возвраты: {fmt.som_round(f['returns']['total'])}",
         f"Обязательные: {fmt.som_round(f['obligations']['total'])}",
@@ -200,7 +240,7 @@ def _spent_between(conn: sqlite3.Connection, first: str, last: str) -> int:
                                 "AND day BETWEEN ? AND ?", (first, last))
 
 
-def today_text(conn: sqlite3.Connection) -> str:
+def today_text(conn: sqlite3.Connection, hide: bool = False) -> str:
     day = str(timeutil.today())
     ops = common.rows(conn, "SELECT merchant, comment, category_name, amount_kgs FROM v_ops "
                             "WHERE type='expense' AND day=? ORDER BY ts, id", (day,))
@@ -208,13 +248,14 @@ def today_text(conn: sqlite3.Connection) -> str:
         return f"Сегодня, {fmt.day(day)}, трат не записано."
     lines = [f"Сегодня, {fmt.day(day)}: {fmt.som(_spent_between(conn, day, day))}"]
     for o in ops[-30:]:
-        what = o["comment"] or o["merchant"] or o["category_name"] or "без названия"
+        what = (None if hide else o["comment"]) or o["merchant"] or o["category_name"] or "без названия"
         lines.append(f"{fmt.som(-o['amount_kgs'])} — {what}")
     return "\n".join(lines)
 
 
 # ------------------------------------------------------------------ долги
-def _promise_text(promise: dict) -> str:
+def _promise_text(promise: dict, hide: bool = False) -> str:
+    """hide — просмотрщик (В-2): тексты обещаний («за ноутбук…») ему не показываем, только срок."""
     first, last = promise.get("due_from"), promise.get("due_to")
     when = ""
     if first and last and first != last:
@@ -222,10 +263,10 @@ def _promise_text(promise: dict) -> str:
     elif first or last:
         when = f" ({fmt.day(first or last)})"
     late = " — просрочено" if promise.get("overdue") else ""
-    return f"{promise.get('text') or 'обещал вернуть'}{when}{late}"
+    return f"{'обещал вернуть' if hide else promise.get('text') or 'обещал вернуть'}{when}{late}"
 
 
-def debts_text(conn: sqlite3.Connection) -> str:
+def debts_text(conn: sqlite3.Connection, hide: bool = False) -> str:
     out = debts.debts_out(conn)
     lines = [f"Мне должны: {fmt.som(out['owed_to_me_total'])}"]
     for p in out["people"]:
@@ -233,7 +274,7 @@ def debts_text(conn: sqlite3.Connection) -> str:
             continue
         lines.append(f"• {p['display_name']}: {fmt.som(p['owed_to_me'])}")
         if p["promise"]:
-            lines.append(f"   {_promise_text(p['promise'])}")
+            lines.append(f"   {_promise_text(p['promise'], hide)}")
     mine = [p for p in out["people"] if p["i_owe"] >= debts.DUST]
     if mine:
         lines += ["", f"Я должен: {fmt.som(out['i_owe_total'])}"]
@@ -250,7 +291,7 @@ def find_people(conn: sqlite3.Connection, query: str) -> list[dict]:
     return [common.row(conn, "SELECT id, display_name FROM people WHERE id=?", (i,)) for i in ids]
 
 
-def person_text(conn: sqlite3.Connection, person_id: int) -> tuple[str, bool]:
+def person_text(conn: sqlite3.Connection, person_id: int, hide: bool = False) -> tuple[str, bool]:
     """→ (текст досье, есть ли долг — тогда нужна кнопка «Напомнить»)."""
     d = debts.dossier(conn, person_id)
     stats, rel = d["stats"], d["reliability"]
@@ -258,6 +299,8 @@ def person_text(conn: sqlite3.Connection, person_id: int) -> tuple[str, bool]:
     lines = [d["person"]["display_name"], ""]
     if mine >= debts.DUST:
         lines.append(f"Я должен: {fmt.som(mine)}")
+    elif to_me <= -debts.DUST:
+        lines.append(f"Переплатил мне: {fmt.som(-to_me)}")                  # T5-13
     else:
         lines.append(f"Должен мне: {fmt.som(to_me)}")
     lines += [f"Брал всего: {fmt.som(stats['lent_total'])} (займов: {stats['loans_count']})",
@@ -272,7 +315,7 @@ def person_text(conn: sqlite3.Connection, person_id: int) -> tuple[str, bool]:
     lines.append(f"Надёжность: {rel['label_text']}{score}")
     for p in d["promises"]:
         if p["status"] == "open":
-            lines.append(f"Обещание: {_promise_text(p)}")
+            lines.append(f"Обещание: {_promise_text(p, hide)}")
     events = sorted(d["events"], key=lambda e: (e["date"], e["id"]))[-5:]
     if events:
         labels = {"lent": "дал", "repaid": "вернул", "borrowed": "я взял", "repaid_by_me": "я вернул",
@@ -296,7 +339,7 @@ def rate_text(conn: sqlite3.Connection) -> str:
 
 
 # ------------------------------------------------------------------ сводка
-def digest(conn: sqlite3.Connection, period: str, *, with_hints: bool = True) -> str:
+def digest(conn: sqlite3.Connection, period: str, *, with_hints: bool = True, hide: bool = False) -> str:
     """with_hints=False — для просмотра чужого бюджета: подсказки видит только владелец (accounts.md §4)."""
     today = timeutil.today()
     first = today - timedelta(days=6 if period == "weekly" else 0)
@@ -322,7 +365,8 @@ def digest(conn: sqlite3.Connection, period: str, *, with_hints: bool = True) ->
         lines += ["", "Ближайшая неделя:"]
         for e in events[:8]:
             value = "" if e["amount_kgs"] is None else f" — {fmt.som_round(e['amount_kgs'])}"
-            lines.append(f"• {fmt.day(e['date'])} {e['title']}{value}")
+            title = e["title"].split(":", 1)[0] + ": обещание вернуть долг" if hide and e["kind"] == "promise"                 else e["title"]
+            lines.append(f"• {fmt.day(e['date'])} {title}{value}")
     found = hints.hints(conn)["items"] if with_hints else []
     alerts = [h for h in found if h["level"] in ("warn", "alert")]
     if alerts:

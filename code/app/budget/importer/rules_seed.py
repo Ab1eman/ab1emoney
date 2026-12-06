@@ -50,7 +50,7 @@ def _own_transfer_rules(accounts: list[dict]) -> list[dict]:
     t = {"set_type": "transfer", "set_comment": None}
     own = personal.get("own_transfer_pattern")
     any_own = (r"На мою (основную|виртуальную) карту|С моей (основной|виртуальной) карты"
-               + (f"|{own}" if own else "") + r"|Перевод с денежным конвертом")
+               + (f"|{own}" if own else ""))
     rules = [dict(t, field="any", pattern=any_own)]
     marks, phone = _own_card_marks(), personal.get("own_phone")
     for code in _codes(accounts, "mbank_xls"):
@@ -68,6 +68,15 @@ def _own_transfer_rules(accounts: list[dict]) -> list[dict]:
 
 
 def _special_rules(accounts: list[dict]) -> list[dict]:
+    """То же, что `_special_rules_core`, и в конце — подарки конвертом (после семьи и близкого человека)."""
+    gift = dict(field="any", pattern=r"Перевод с денежным конвертом", direction="out", set_type="expense",
+                set_category_code=C.TREATS, set_comment="подарок на день рождения (перевод с денежным конвертом)")
+    incoming = dict(gift, direction="in", set_type="inflow", set_category_code=None,
+                    set_comment="подарок (перевод с денежным конвертом)")
+    return [*_special_rules_core(accounts), gift, incoming]
+
+
+def _special_rules_core(accounts: list[dict]) -> list[dict]:
     """Порядок как в classify.py: свои переводы → обезличенные → наличные → доходы → долги → семья → близкий человек."""
     inflow = {"set_type": "inflow", "set_comment": "отправитель в выписке не виден", "direction": "in"}
     hidden = personal.get("hidden_sender_pattern")
@@ -134,7 +143,6 @@ MERCHANTS: list[tuple[str, str, str | None]] = [
     ("fun.club", r"ESC ARENA|CyberSpace", None),
     ("fun.games", r"STEAM|Steam|Dota", None),
     ("fun.other", r"3DI2|ESIMO", None),
-    (C.TRAVEL, r"MTravel|авиабилет", "авиабилеты / туры"),
     ("comm.mobile", r"Beeline|^O!|MegaCom|Megacom", None),
     (C.DOCTORS, r"Medcenter|Нова-Мед|Медцентр|клиник|Клиник", "медцентр"),
     ("health.pharmacy", r"Аптека|Pharm|ФМ Ак-Эмир|FM POLITEKH|Аптек", None),

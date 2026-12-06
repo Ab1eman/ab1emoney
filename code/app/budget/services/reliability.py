@@ -12,12 +12,29 @@ from budget.enums import RELIABILITY_LABELS
 
 def fifo(events: list[dict]) -> tuple[float | None, int | None, date | None]:
     """События по (date, id) → (средний срок возврата, максимальный, дата старейшего непогашенного займа)."""
+    avg, longest, open_since = _fifo(events)
+    return (None if avg is None else round(avg, 1)), longest, open_since
+
+
+def _fifo(events: list[dict]) -> tuple[float | None, int | None, date | None]:
+    """Как fifo, но средний срок не округлён (T4-7: округляется только итог надёжности).
+
+    T4-5: прощено больше, чем было долга на тот день (простил вперёд, займ записан позже) — излишек гасит
+    следующие займы (так же считает остаток §6.3: lent − repaid − forgiven). Иначе долг числился бы открытым
+    с даты давно закрытого займа. Излишек возврата (переплата) остаётся как был — на сроки возврата он влияет.
+    """
     queue: list[list] = []          # [дата займа, остаток]
     chunks: list[tuple[int, int]] = []  # (сумма, дней)
+    ahead = 0                       # прощено больше, чем было долга: погасит будущие займы
     for e in events:
         d = date.fromisoformat(e["date"])
         if e["kind"] == "lent":
-            queue.append([d, e["amount"]])
+            lot = [d, e["amount"]]
+            part = min(ahead, lot[1])           # прощённый излишек закрывает следующий займ
+            ahead -= part
+            lot[1] -= part
+            if lot[1] > 0:
+                queue.append(lot)
         elif e["kind"] in ("repaid", "forgiven"):
             left = e["amount"]
             while left > 0 and queue:
@@ -29,10 +46,12 @@ def fifo(events: list[dict]) -> tuple[float | None, int | None, date | None]:
                 left -= part
                 if head[1] == 0:
                     queue.pop(0)
+            if e["kind"] == "forgiven":
+                ahead += left
     # копейки (< 1 сома) не держат долг «открытым»
     open_since = next((d for d, rest in queue if rest >= 100), None)
     total = sum(a for a, _ in chunks)
-    avg = round(sum(a * n for a, n in chunks) / total, 1) if total else None
+    avg = sum(a * n for a, n in chunks) / total if total else None
     return avg, max((n for _, n in chunks), default=None), open_since
 
 
@@ -58,7 +77,7 @@ def score(events: list[dict], promises: list[dict], overdue: bool) -> dict:
     if loans < 2 or lent == 0:
         return {"score": None, "label": "no_data", "label_text": RELIABILITY_LABELS["no_data"], "components": {},
                 "explanation": "Меньше двух займов — оценивать рано."}
-    avg, _, _ = fifo(events)
+    avg, _, _ = _fifo(events)
     forgiven = sum(e["amount"] for e in events if e["kind"] == "forgiven")
     share = min(1.0, repaid / max(lent - forgiven, 1))  # прощённое не ставится должнику в минус
     speed = 0.5 if avg is None else max(0.0, min(1.0, (90 - avg) / (90 - 14)))
@@ -70,7 +89,7 @@ def score(events: list[dict], promises: list[dict], overdue: bool) -> dict:
     label = "reliable" if value >= 75 else "usually" if value >= 50 else "slow" if value >= 25 else "risky"
     explanation = (
         f"Вернул {round(share * 100)}% от всего, что брал; средний срок возврата "
-        + (f"{avg:g} дн." if avg is not None else "— нет данных") + "; "
+        + (f"{round(avg, 1):g} дн." if avg is not None else "— нет данных") + "; "
         + ("обещаний с итогом нет" if not closed
            else f"обещаний сдержано {sum(1 for p in closed if p['status'] == 'kept')} из {len(closed)}")
         + ("; есть просрочка" if overdue else "") + "."

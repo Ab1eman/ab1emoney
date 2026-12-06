@@ -11,7 +11,7 @@ import asyncio
 import json
 import logging
 import sqlite3
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 from aiogram.types import FSInputFile
 
@@ -30,6 +30,13 @@ REPORT_SENT_KEY = "bot_report_sent"      # месяц, за который от�
 BACKUP_SENT_KEY = "bot_backup_sent"      # неделя ISO последней отправленной копии
 SENT_KEY = "bot_reminders_sent"          # дата последней отправки утренних напоминаний
 SNOOZE_KEY = "bot_snoozed"               # [{code, id, on, text}] — «отложить на завтра»
+PROGRESS_KEY = "bot_reminders_progress"  # {day, sent:[ключи]} — что из утренней рассылки уже ушло (T5-7)
+PROMISE_KEY = "bot_promise_reminded"     # {id обещания: {due, last, n}} — как часто напоминать о просроченном (T5-8)
+BACKUP_NOTE_KEY = "bot_backup_note"      # неделя, на которой написали «копия не ушла: нет пароля»
+# просроченное обещание: 1-е напоминание в срок, дальше через 1, 2, 4, 7, 7, 7 дней и хватит (семь штук, ~месяц)
+PROMISE_GAPS = (1, 2, 4, 7, 7, 7)
+REPORT_CATCHUP_DAYS = 7                  # отчёт за прошлый месяц догоняем до 7-го числа
+BACKUP_CATCHUP_DAYS = 3                  # копию за воскресенье догоняем до среды
 REPEAT_SENT_KEY = "bot_repeat_sent"
 REPEAT_OFFER_KEY = "bot_repeat_offer"    # {day, items, done}
 CHECK_SECONDS = 30
@@ -57,20 +64,76 @@ def _still_open(conn: sqlite3.Connection, code: str, ident: int) -> bool:
 
 
 # ------------------------------------------------------------------ утренние напоминания
+def recorded_income(conn: sqlite3.Connection, ident: int) -> dict | None:
+    """T5-R1: доход под это ожидание уже записан руками (живая операция), но «пришло» не отмечено."""
+    e = common.row(conn, "SELECT * FROM expected_incomes WHERE id=? AND status='expected'", (ident,))
+    return plan.recorded_income_for(conn, e) if e else None
+
+
+def promise_due(record: dict | None, due: str, day: str) -> bool:
+    """T5-8: пора ли снова напомнить об обещании. Первый раз — в срок; дальше всё реже и не бесконечно."""
+    if not record or record.get("due") != due:
+        return True                                    # новое обещание или срок передвинули
+    n = record["n"]
+    if n > len(PROMISE_GAPS):
+        return False                                   # семь напоминаний ушло — дальше долг виден в /debts
+    return (date.fromisoformat(day) - date.fromisoformat(record["last"])).days >= PROMISE_GAPS[n - 1]
+
+
 def prepare(db, kinds: tuple[str, ...]) -> dict | None:
-    """В контексте бюджета. → {day, items[{text, code, id}]} или None, если сегодня уже слали."""
+    """В контексте бюджета. → {day, items[{text, code, id, kind, key, date}]} или None, если сегодня уже слали.
+
+    Уже отправленное сегодня (PROGRESS_KEY) не возвращается: сбой посреди рассылки не шлёт повторов (T5-7).
+    Отложенное на завтра («Отложить») сегодня не приходит, даже если событие ещё действует (T5-8).
+    """
     day = timeutil.today().isoformat()
     with db.read() as conn:
         if _get(conn, SENT_KEY) == day:
             return None
         found = schedule.events(conn, kinds=kinds)["items"] if kinds else []
-        items = [{"text": x["text"], "code": CODE.get(x["kind"]), "id": x["ref"]["id"]} for x in found]
+        snoozed = _get(conn, SNOOZE_KEY, [])
+        later = {(e["code"], e["id"]) for e in snoozed if e["on"] > day}
+        reminded = _get(conn, PROMISE_KEY, {})
+        items = []
+        for x in found:
+            code, ident = CODE.get(x["kind"]), x["ref"]["id"]
+            if code and (code, ident) in later:
+                continue
+            if code == "in" and recorded_income(conn, ident):
+                continue                               # деньги уже записаны — «Пришло» создало бы дубль (T5-R1)
+            if x["kind"] == "promise" and not promise_due(reminded.get(str(ident)), x["date"], day):
+                continue
+            items.append({"text": x["text"], "code": code, "id": ident, "kind": x["kind"], "date": x["date"],
+                          "key": f"{x['kind']}:{ident}:{x['date']}"})
         shown = {(i["code"], i["id"]) for i in items if i["code"]}
-        for entry in _get(conn, SNOOZE_KEY, []):
+        for entry in snoozed:
             key = (entry["code"], entry["id"])
-            if entry["on"] <= day and key not in shown and _still_open(conn, *key):
-                items.append({"text": f"Напоминаю: {entry['text']}", "code": entry["code"], "id": entry["id"]})
-    return {"day": day, "items": items}
+            if (entry["on"] <= day and key not in shown and _still_open(conn, *key)
+                    and not (entry["code"] == "in" and recorded_income(conn, entry["id"]))):
+                items.append({"text": f"Напоминаю: {entry['text']}", "code": entry["code"], "id": entry["id"],
+                              "kind": "snooze", "date": None, "key": f"snooze:{entry['code']}:{entry['id']}:{day}"})
+        progress = _get(conn, PROGRESS_KEY, {})
+        done = set(progress.get("sent", [])) if progress.get("day") == day else set()
+    return {"day": day, "items": [i for i in items if i["key"] not in done]}
+
+
+def mark_sent(db, day: str, items: list[dict]) -> None:
+    """Ушло — записать сразу, не дожидаясь конца рассылки (T5-7); у обещаний — ещё и счётчик напоминаний (T5-8)."""
+    with db.write() as conn:
+        progress = _get(conn, PROGRESS_KEY, {})
+        if progress.get("day") != day:
+            progress = {"day": day, "sent": []}
+        reminded = _get(conn, PROMISE_KEY, {})
+        for item in items:
+            if item["key"] not in progress["sent"]:
+                progress["sent"].append(item["key"])
+            if item["code"] == "pr" and item["kind"] in ("promise", "snooze"):
+                old = reminded.get(str(item["id"]))
+                due = item["date"] or (old or {}).get("due") or "?"
+                n = old["n"] + 1 if old and old.get("due") == due else 1
+                reminded[str(item["id"])] = {"due": due, "last": day, "n": n}
+        settings.put(conn, PROGRESS_KEY, progress)
+        settings.put(conn, PROMISE_KEY, reminded)
 
 
 def finish(db, day: str) -> None:
@@ -87,11 +150,29 @@ def snooze(conn: sqlite3.Connection, code: str, ident: int, text: str, until: st
     settings.put(conn, SNOOZE_KEY, entries)
 
 
+def free_client_id(conn: sqlite3.Connection, base: str) -> str:
+    """T5-1: client_id для новой записи бота. Живая запись с таким id — это повторное нажатие, ядро вернёт её же
+    (без дубля). Удалённая (в вебе стёрли созданное ботом) — не воскрешаем: берём следующий свободный id."""
+    ident, n = base, 1
+    while True:
+        row = common.row(conn, "SELECT deleted_at FROM operations WHERE client_id=?", (ident,))
+        if row is None or row["deleted_at"] is None:
+            return ident
+        n += 1
+        ident = f"{base}:r{n}"
+
+
 def receive_income(conn: sqlite3.Connection, ident: int) -> str:
     """«Пришло»: на счёт ожидания; нет его — на счёт в валюте дохода (доллары чаще всего на долларовый), иначе на
-    счёт по умолчанию, и тогда сумма записывается в сомах по курсу. Сумма — ожидаемая, как в приложении."""
+    счёт по умолчанию, и тогда сумма записывается в сомах по курсу. Сумма — ожидаемая, как в приложении.
+
+    Доход становится полученным только вместе с живой операцией: удалённая операция его не закрывает (T5-1)."""
     e = common.get_or_404(conn, "expected_incomes", ident, "expected_income")
-    data = {"client_id": f"bot:rem:in:{ident}", "account_id": e["account_id"]}
+    recorded = recorded_income(conn, ident)
+    if recorded:                                  # T5-R1: не создаём вторую операцию — отмечаем ту, что есть
+        plan.receive_income(conn, ident, {"operation_id": recorded["id"]}, drafts.ACTOR)
+        return f"Уже записан {timeutil.ru_date(recorded['day'])} — отметил полученным."
+    data = {"client_id": free_client_id(conn, f"bot:rem:in:{ident}"), "account_id": e["account_id"]}
     if not e["account_id"]:
         data["account_id"] = common.scalar(
             conn, "SELECT id FROM accounts WHERE is_archived=0 AND currency=? ORDER BY sort, id LIMIT 1",
@@ -100,6 +181,10 @@ def receive_income(conn: sqlite3.Connection, ident: int) -> str:
             data["account_id"] = settings.get(conn, "default_account_id")
             data["amount"] = plan.income_out(conn, e)["amount_kgs"]
     plan.receive_income(conn, ident, data, drafts.ACTOR)
+    linked = common.scalar(conn, "SELECT operation_id FROM expected_incomes WHERE id=?", (ident,))
+    alive = linked and common.scalar(conn, "SELECT 1 FROM operations WHERE id=? AND deleted_at IS NULL", (linked,))
+    if not alive:                                 # защита и в боте, не только в ядре: без денег «пришло» не отмечаем
+        raise drafts.DraftError("Не получилось записать поступление — запиши его в приложении.")
     account = common.scalar(conn, "SELECT name FROM accounts WHERE id=?", (data["account_id"] or e["account_id"],))
     return f"Отмечено: пришло «{e['title']}»" + (f" на счёт «{account}»." if account else ".")
 
@@ -111,21 +196,36 @@ def promise_draft(conn: sqlite3.Connection, chat_id: int, ident: int) -> list[in
     if p["status"] != "open" or out["expected_amount"] < debts.DUST:
         raise drafts.DraftError("По этому обещанию уже ничего не ждём.")
     size = f"{out['expected_amount'] / 100:.2f}".rstrip("0").rstrip(".")
-    ids, _ = drafts.create_from_text(conn, chat_id, f"{out['person_name']} вернул {size}")
+    text = f"{out['person_name']} вернул {size}"
+    if common.scalar(conn, "SELECT 1 FROM bot_drafts WHERE chat_id=? AND text=? AND status='pending' "
+                           "AND created_at>?", (chat_id, text, timeutil.to_ts(timeutil.now() - drafts.TTL))):
+        # T5-19: карточка этого возврата уже лежит в чате — новую не плодим (быстрые повторные нажатия)
+        raise drafts.DraftError("Карточка возврата уже ниже — нажми «Сохранить» там.")
+    ids, _ = drafts.create_from_text(conn, chat_id, text)
     if not ids:
         raise drafts.DraftError("Не получилось оформить возврат — запиши его в приложении.")
     return ids
 
 
-async def deliver(bot, chat_id: int, public_id: str, found: dict, prefix: str) -> None:
-    info = [i["text"] for i in found["items"] if not i["code"]]
+async def deliver(bot, chat_id: int, public_id: str, found: dict, prefix: str, mark=None) -> int:
+    """Сообщения по одному. После каждого успешного — mark(items): сбой посреди рассылки не заставит слать
+    ушедшее ещё раз (T5-7). → сколько напоминаний ушло."""
+    sent = 0
+    info = [i for i in found["items"] if not i["code"]]
     if info:
-        for chunk in split_text(prefix + "Напоминания:\n" + "\n".join(f"• {t}" for t in info)):
+        for chunk in split_text(prefix + "Напоминания:\n" + "\n".join(f"• {i['text']}" for i in info)):
             await bot.send_message(chat_id, chunk)
+        if mark:
+            await mark(info)
+        sent += len(info)
     for item in found["items"]:
         if item["code"]:
             await bot.send_message(chat_id, prefix + item["text"],
                                    reply_markup=keyboards.reminder(public_id, item["code"], item["id"]))
+            if mark:
+                await mark([item])
+            sent += 1
+    return sent
 
 
 async def remind(bot, hub, user, settings_: dict, ctx, many: bool) -> int:
@@ -135,10 +235,14 @@ async def remind(bot, hub, user, settings_: dict, ctx, many: bool) -> int:
     found = await asyncio.to_thread(hub.run_in, ctx, prepare, ctx.db, kinds)
     if found is None or not TRIES.allow((ctx.public_id, "morning", found["day"])):
         return 0
+    sent = 0
     if found["items"]:
-        await deliver(bot, user.tg_user_id, ctx.public_id, found, f"[{ctx.name}] " if many else "")
+        async def mark(items):
+            await asyncio.to_thread(hub.run_in, ctx, mark_sent, ctx.db, found["day"], items)
+
+        sent = await deliver(bot, user.tg_user_id, ctx.public_id, found, f"[{ctx.name}] " if many else "", mark)
     await asyncio.to_thread(hub.run_in, ctx, finish, ctx.db, found["day"])
-    return len(found["items"])
+    return sent
 
 
 # ------------------------------------------------------------------ «как вчера»
@@ -175,8 +279,13 @@ def repeat_apply(conn: sqlite3.Connection, public_id: str, index: int) -> tuple[
     if not data or data["day"] != timeutil.today().isoformat() or not 0 <= index < len(data["items"]):
         raise drafts.DraftError("Эта подсказка устарела.")
     item = data["items"][index]
+    client_id = f"bot:rep:{data['day']}:{index}:{public_id}"
+    live = common.scalar(conn, "SELECT 1 FROM operations WHERE client_id=? AND deleted_at IS NULL", (client_id,))
+    if index in data["done"] and not live:
+        # T5-23: эту подсказку уже записали, а запись потом удалили — «Записал» без записи говорить нельзя
+        raise drafts.DraftError("Эту трату уже записывали, а потом удалили. Нужна — напиши её текстом.")
     result, _ = operations.create(conn, {
-        "client_id": f"bot:rep:{data['day']}:{index}:{public_id}", "ts": None, "account_id": item["account_id"],
+        "client_id": client_id, "ts": None, "account_id": item["account_id"],
         "amount": item["amount"], "currency": item["currency"], "type": "expense",
         "category_id": item["category_id"], "person_id": None, "merchant": item["merchant"], "comment": None,
         "one_off": False, "fee": None, "fee_to_debt": None, "counter_account_id": None, "counter_amount": None,
@@ -213,6 +322,15 @@ def _mark(db, key: str, value: str) -> None:
         settings.put(conn, key, value)
 
 
+def _has_operations(db, month: str | None) -> bool:
+    """Есть ли в бюджете живые операции (за месяц, если задан) — пустым бюджетам файлы не шлём."""
+    with db.read() as conn:
+        if month is None:
+            return bool(common.scalar(conn, "SELECT 1 FROM operations WHERE deleted_at IS NULL LIMIT 1"))
+        return bool(common.scalar(conn, "SELECT 1 FROM operations WHERE deleted_at IS NULL AND month=? LIMIT 1",
+                                  (month,)))
+
+
 async def send_file(bot, chat_id: int, path, caption: str) -> None:
     """Файл с отчётом или копией уходит только в личный чат владельца и удаляется всегда, и после сбоя тоже."""
     try:
@@ -222,32 +340,49 @@ async def send_file(bot, chat_id: int, path, caption: str) -> None:
 
 
 async def month_report(bot, hub, user, ctx, now: datetime, many: bool) -> int:
-    """1-го числа — Excel за прошлый месяц без строк из банка. Подпись без сумм."""
-    if now.day != 1:
+    """1-го числа — Excel за прошлый месяц без строк из банка. Подпись без сумм.
+
+    Не было бота 1-го — догоняем при первом запуске до 7-го числа (T5-25). Бюджету без операций за тот месяц
+    отчёт не шлём (новый пользователь, T5-18)."""
+    if now.day > REPORT_CATCHUP_DAYS:
         return 0
     month = monthly.previous_month(now.date())
     if await asyncio.to_thread(hub.run_in, ctx, _marked, ctx.db, REPORT_SENT_KEY, month):
         return 0
+    if not await asyncio.to_thread(hub.run_in, ctx, _has_operations, ctx.db, month):
+        return 0
     if not TRIES.allow((ctx.public_id, "report", month)):      # только когда правда собираемся слать
         return 0
     path = await asyncio.to_thread(hub.run_in, ctx, monthly.month_report, ctx)
-    await send_file(bot, user.tg_user_id, path, f"{f'[{ctx.name}] ' if many else ''}Отчёт за {fmt.month_title(month)}.")
+    await send_file(bot, user.tg_user_id, path, f"{f'[{ctx.name}] ' if many else ''}Отчёт за {fmt.month_name(month)}.")
     await asyncio.to_thread(hub.run_in, ctx, _mark, ctx.db, REPORT_SENT_KEY, month)
     return 1
 
 
 async def weekly_backup(bot, hub, user, ctx, now: datetime, many: bool) -> int:
-    """По воскресеньям — зашифрованная копия, если владелец задал пароль. Пароля и сумм в подписи нет."""
-    week = f"{now.isocalendar().year}-W{now.isocalendar().week:02d}"
-    if now.isoweekday() != 7:
+    """По воскресеньям — зашифрованная копия, если владелец задал пароль. Пароля и сумм в подписи нет.
+
+    Не было бота в воскресенье — догоняем до среды (T5-25). Нет пароля — в воскресенье одно сообщение
+    «копия не ушла: задай пароль в Настройках», больше не пристаём."""
+    since = now.isoweekday() % 7                      # дней после воскресенья (в воскресенье 0)
+    if since > BACKUP_CATCHUP_DAYS:
         return 0
+    sunday = (now - timedelta(days=since)).isocalendar()
+    week = f"{sunday.year}-W{sunday.week:02d}"
     if await asyncio.to_thread(hub.run_in, ctx, _marked, ctx.db, BACKUP_SENT_KEY, week):
         return 0
+    if not await asyncio.to_thread(hub.run_in, ctx, _has_operations, ctx.db, None):
+        return 0                     # пустой бюджет копировать нечего
     if not TRIES.allow((ctx.public_id, "backup", week)):
         return 0
     path = await asyncio.to_thread(hub.run_in, ctx, encrypted_backup.make, ctx)
-    if path is None:
-        return 0                     # пароль не задан: функция выключена, ничего не шлём
+    if path is None:                 # пароль не задан: функция выключена
+        if since == 0 and not await asyncio.to_thread(hub.run_in, ctx, _marked, ctx.db, BACKUP_NOTE_KEY, week):
+            await bot.send_message(user.tg_user_id, f"{f'[{ctx.name}] ' if many else ''}Копия на эту неделю не ушла: "
+                                                    "не задан пароль. Задай его в Настройках — копия придёт сама.")
+            await asyncio.to_thread(hub.run_in, ctx, _mark, ctx.db, BACKUP_NOTE_KEY, week)
+            return 1
+        return 0
     caption = f"{f'[{ctx.name}] ' if many else ''}Копия бюджета, зашифрована. Расшифровать: python -m budget decrypt-backup <файл>"
     await send_file(bot, user.tg_user_id, path, caption)
     await asyncio.to_thread(hub.run_in, ctx, _mark, ctx.db, BACKUP_SENT_KEY, week)
@@ -279,9 +414,40 @@ async def tick(bot, hub, now: datetime | None = None) -> int:
     return sent
 
 
+def _pending_notices(hub) -> list[dict]:
+    with hub.core.read() as conn:
+        return user_settings.pending_tg_notices(conn)
+
+
+def _notice_sent(hub, user_id: int, at: str) -> None:
+    with hub.core.write() as conn:
+        user_settings.tg_notice_sent(conn, user_id, at)
+
+
+async def tg_notices(bot, hub) -> int:
+    """T3-8: ядро копит сообщения о смене входа («к аккаунту добавлен/заменён вход»). Шлём их на тот Telegram,
+    что был у человека (он мог уже перестать быть пользователем — всё равно шлём) и отмечаем отправленными.
+    Не доставилось (бот заблокирован) — не больше трёх попыток в час, текст в журнал не пишем."""
+    sent = 0
+    for item in await asyncio.to_thread(_pending_notices, hub):
+        if not item.get("tg_user_id") or not TRIES.allow((item["user_id"], "notice", item["at"])):
+            continue
+        try:
+            await bot.send_message(item["tg_user_id"], item["text"])
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            log.warning("уведомление о входе не доставлено: %s", type(exc).__name__)
+            continue
+        await asyncio.to_thread(_notice_sent, hub, item["user_id"], item["at"])
+        sent += 1
+    return sent
+
+
 async def loop(bot, hub, pause: float = CHECK_SECONDS) -> None:
     while True:
         try:
+            await tg_notices(bot, hub)
             await tick(bot, hub)
         except asyncio.CancelledError:
             raise

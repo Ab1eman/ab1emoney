@@ -278,20 +278,53 @@ window.addEventListener("popstate", () => {
   try { sheets[sheets.length - 1].close("back"); } finally { popClosing = false; }
   if (sheets.length) pushSheetEntry();
 });
-export function openSheet({ title, body, cls = "", onMount, onClose, footer, full = false }) {
+// ------------------------------------------------------------------ режим «только просмотр» в листах (T2-3 = T3-1)
+// В чужом бюджете (класс .ro на <html>, ставит accounts.js) любой лист — карточка: поля только для чтения, кнопки записи
+// скрыты (CSS .ro-sheet), нажатия на них не доходят до обработчиков. Листы, которые ничего не пишут в бюджет (фильтры,
+// выбор бюджета, свой аккаунт, «Доступ»), открываются с roOk: true. Запрет по умолчанию: новый лист записи без пометки
+// в режиме просмотра всё равно ничего не запишет.
+const isRo = () => document.documentElement.classList.contains("ro");
+// что в листе только для чтения остаётся нажимаемым: закрыть, ноги перевода и строки операций (открывают карточку), ссылки
+const RO_PASS = "[data-close], .ro-keep, [data-leg], [data-act=op], [data-act=xfer], [data-act=nav], [data-href], a[href]";
+const RO_HIT = "button, [role=button], label.switch-row, .chip, .pick, .key, .seg-btn";
+export function roLock(root) {
+  root.querySelectorAll("input, select, textarea").forEach(f => {
+    if (f.closest(".ro-keep")) return;
+    const lock = f.matches("select, input[type=checkbox], input[type=radio], input[type=date], input[type=time], input[type=month], input[type=file], input[type=range]");
+    if (lock) { if (!f.disabled) f.disabled = true; }
+    else if (!f.readOnly) f.readOnly = true;
+  });
+}
+function roGuard(e) {
+  const t = e.target.closest?.(RO_HIT);
+  if (!t || t.closest(RO_PASS)) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+}
+
+export function openSheet({ title, body, cls = "", onMount, onClose, footer, full = false, roOk = false }) {
+  const ro = !roOk && isRo();
   const wrap = document.createElement("div");
-  wrap.className = `sheet-wrap ${cls}`;
+  wrap.className = `sheet-wrap ${cls} ${ro ? "ro-sheet" : ""}`;
   render(wrap, html`<div class="sheet-backdrop" data-close></div>
     <section class="sheet ${full ? "full" : ""}" role="dialog" aria-modal="true" aria-label="${title || ""}">
       <div class="sheet-handle" data-drag><span></span></div>
-      ${title ? html`<header class="sheet-head"><h2>${title}</h2><button type="button" class="icon-btn" data-close aria-label="Закрыть">${ico("x")}</button></header>` : ""}
+      ${title ? html`<header class="sheet-head"><h2>${title}</h2>${ro ? html`<span class="badge ro-badge">${ico("eye", { size: 14 })} просмотр</span>` : ""}<button type="button" class="icon-btn" data-close aria-label="Закрыть">${ico("x")}</button></header>` : ""}
       <div class="sheet-body"></div>
       ${footer ? html`<footer class="sheet-foot">${footer}</footer>` : ""}
     </section>`);
   document.body.appendChild(wrap);
   const bodyEl = wrap.querySelector(".sheet-body");
+  if (ro) {
+    // раньше всех обработчиков листа (они висят на body/sheet ниже по дереву) — нажатие на запись гасится здесь
+    wrap.addEventListener("click", roGuard, true);
+    wrap.addEventListener("change", e => { if (e.target.closest?.("input, select, textarea") && !e.target.closest(".ro-keep")) e.stopImmediatePropagation(); }, true);
+    // перерисовки листа (morph снимает disabled/readonly, которых нет в шаблоне) — заново запереть поля
+    new MutationObserver(() => roLock(wrap)).observe(wrap, { childList: true, subtree: true, attributes: true, attributeFilter: ["disabled", "readonly"] });
+  }
   if (body) render(bodyEl, typeof body === "function" ? body() : body);
+  if (ro) roLock(wrap);
   const sheet = wrap.querySelector(".sheet");
+  const prevFocus = document.activeElement;
   let closed = false;
   const api = {
     el: sheet, body: bodyEl, wrap,
@@ -302,11 +335,22 @@ export function openSheet({ title, body, cls = "", onMount, onClose, footer, ful
       if (!sheets.length) { unlockScroll(); dropSheetEntry(); }
       tg.syncBack();
       setTimeout(() => wrap.remove(), 260);
+      // фокус — туда, откуда открыли (клавиатура на ПК не теряет место)
+      if (!sheets.length && prevFocus?.isConnected && wrap.contains(document.activeElement)) { try { prevFocus.focus({ preventScroll: true }); } catch {} }
       onClose?.(reason);
     },
     render(view) { render(bodyEl, view); },
   };
   wrap.addEventListener("click", e => { if (e.target.closest("[data-close]")) api.close("x"); });
+  // T6-4: Tab не уходит из листа в страницу под ним — по кругу внутри верхнего листа
+  api.trap = e => {
+    const f = [...sheet.querySelectorAll('a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+      .filter(x => !x.disabled && x.getClientRects().length && getComputedStyle(x).visibility !== "hidden");
+    if (!f.length) { e.preventDefault(); return; }
+    const first = f[0], last = f[f.length - 1], a = document.activeElement;
+    if (e.shiftKey && (a === first || !sheet.contains(a))) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && (a === last || !sheet.contains(a))) { e.preventDefault(); first.focus(); }
+  };
   // Enter в поле листа = главная кнопка («Сохранить», «Готово»); в многострочном тексте — Ctrl+Enter
   wrap.addEventListener("keydown", e => {
     if (e.key !== "Enter" || e.isComposing || e.defaultPrevented) return;
@@ -351,18 +395,20 @@ export function openSheet({ title, body, cls = "", onMount, onClose, footer, ful
   requestAnimationFrame(() => wrap.classList.add("in"));
   tg.syncBack();
   onMount?.(bodyEl, api);
+  // фокус в лист (если onMount не поставил его в поле) — Tab и экранный диктор начинают с листа
+  if (!sheet.contains(document.activeElement)) { sheet.tabIndex = -1; try { sheet.focus({ preventScroll: true }); } catch {} }
   return api;
 }
 export function topSheet() { return sheets[sheets.length - 1]; }
 export function closeTopSheet() { const s = topSheet(); if (s) { s.close("back"); return true; } return false; }
 export function sheetCount() { return sheets.length; }
-document.addEventListener("keydown", e => { if (e.key === "Escape") closeTopSheet(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeTopSheet(); else if (e.key === "Tab") topSheet()?.trap?.(e); });
 
 /** Подтверждение (лист с двумя кнопками). */
-export function confirmSheet({ title, text, ok = "Да", danger = false }) {
+export function confirmSheet({ title, text, ok = "Да", danger = false, roOk = false }) {
   return new Promise(res => {
     const s = openSheet({
-      title, body: html`<p class="sheet-text">${text}</p>
+      title, roOk, body: html`<p class="sheet-text">${text}</p>
         <div class="btn-row"><button class="btn btn-ghost btn-lg" data-no>Отмена</button><button class="btn ${danger ? "btn-danger" : "btn-primary"} btn-lg" data-yes>${ok}</button></div>`,
       onClose: () => res(false),
     });
@@ -372,11 +418,11 @@ export function confirmSheet({ title, text, ok = "Да", danger = false }) {
 }
 
 /** Простая форма ввода суммы/текста в листе. */
-export function promptSheet({ title, label, value = "", inputmode = "decimal", placeholder = "", ok = "Сохранить", hint = "", maxlength = 1000 }) {
+export function promptSheet({ title, label, value = "", inputmode = "decimal", placeholder = "", ok = "Сохранить", hint = "", maxlength = 1000, roOk = false }) {
   return new Promise(res => {
     let answered = false;
     const s = openSheet({
-      title, body: html`<label class="field"><span class="field-label">${label}</span>
+      title, roOk, body: html`<label class="field"><span class="field-label">${label}</span>
         <input class="input input-lg" inputmode="${inputmode}" value="${value}" placeholder="${placeholder}" autocomplete="off" maxlength="${maxlength}"></label>
         ${hint ? html`<p class="field-hint">${hint}</p>` : ""}
         <button class="btn btn-primary btn-lg btn-block" data-ok>${ok}</button>`,
@@ -386,7 +432,7 @@ export function promptSheet({ title, label, value = "", inputmode = "decimal", p
     setTimeout(() => inp.focus(), 280);
     const done = () => { answered = true; res(inp.value); s.close(); };
     s.body.querySelector("[data-ok]").onclick = done;
-    inp.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); done(); } });
+    inp.addEventListener("keydown", e => { if (e.key === "Enter" && !s.wrap.classList.contains("ro-sheet")) { e.preventDefault(); done(); } });
   });
 }
 
