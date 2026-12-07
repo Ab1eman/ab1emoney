@@ -70,6 +70,32 @@ def _received_outside(conn: sqlite3.Connection, e: dict) -> dict | None:
                             "AND (a.in_forecast=0 OR a.is_archived=1)", (e["operation_id"],))
 
 
+def _savings(conn: sqlite3.Connection, accs: list, month: str, at: str, past: bool, kgs) -> dict:
+    """S1: «Отложено» — все неархивные копилки, независимо от in_forecast (решение 9 не трогаем).
+
+    В (а) по настройке forecast_include_savings добавляется только остаток на начало месяца и только у копилок
+    вне прогноза: деньги, пришедшие на копилку в этом месяце, уже сидят в доходах месяца, а копилка в прогнозе —
+    в «остатках». Прошедшие месяцы не меняются.
+    """
+    start_at = f"{timeutil.month_bounds(month)[0].isoformat()}T00:00:00+06:00"
+    items, total, start_total, added = [], 0, 0, 0
+    for acc in accs:
+        if acc["kind"] not in plan.SAVINGS_KINDS:
+            continue
+        bal, _ = accounts.balance_at(conn, acc["id"], at)
+        start, _ = accounts.balance_at(conn, acc["id"], start_at)
+        bal_kgs, start_kgs = kgs(bal, acc["currency"]), kgs(start, acc["currency"])
+        total += bal_kgs
+        start_total += start_kgs
+        if not acc["in_forecast"]:
+            added += max(start_kgs, 0)
+        items.append({"account_id": acc["id"], "name": acc["name"], "currency": acc["currency"], "balance": bal,
+                      "balance_kgs": bal_kgs, "month_start_kgs": start_kgs, "in_forecast": bool(acc["in_forecast"])})
+    included = bool(settings.get(conn, "forecast_include_savings")) and not past
+    return {"total_kgs": total, "month_start_kgs": start_total, "this_month_kgs": total - start_total,
+            "added_kgs": added, "included": included, "items": items}
+
+
 def forecast(conn: sqlite3.Connection, month: str | None = None) -> dict:
     """ForecastOut. Ожидания из планов должны быть уже созданы (plan.create_plan_incomes)."""
     month = month or timeutil.current_month()
@@ -105,6 +131,7 @@ def forecast(conn: sqlite3.Connection, month: str | None = None) -> dict:
         balances_note = "Не учитываются остатки: " + ", ".join(excluded)
     else:
         balances_note = None
+    savings_block = _savings(conn, accs, month, at, past, kgs)
 
     income_items = []
     for e in plan.income_rows(conn, month):
@@ -177,6 +204,8 @@ def forecast(conn: sqlite3.Connection, month: str | None = None) -> dict:
     obligations, credit, purchases = _block(obligation_items), _block(credit_items), _block(purchase_items)
     on_hand_a = (balances["total"] + incomes["total"] + returns["total"]
                  - obligations["total"] - credit["total"] - purchases["total"])
+    if savings_block["included"]:                     # S1: отложенное до начала месяца
+        on_hand_a += savings_block["added_kgs"]
     avg = avg_spend(conn, month, days_left)
     on_hand_b = on_hand_a - avg["remaining"]
     saved, saved_source = plan.saved_for(conn, month)
@@ -216,7 +245,7 @@ def forecast(conn: sqlite3.Connection, month: str | None = None) -> dict:
     return {"month": month, "as_of": at, "days_left": days_left, "rate": rate, "balances": balances,
             "balances_excluded": len(excluded), "balances_note": balances_note,
             "incomes": incomes, "returns": returns, "obligations": obligations, "credit_payoff": credit,
-            "purchases": purchases, "on_hand_a": on_hand_a, "avg_spend": avg, "on_hand_b": on_hand_b,
+            "purchases": purchases, "savings": savings_block, "on_hand_a": on_hand_a, "avg_spend": avg, "on_hand_b": on_hand_b,
             "saved": saved, "saved_source": saved_source, "goals": goals_need, "spendable": spendable,
             "spendable_per_day": per_day(spendable), "after_regular": after_regular,
             "after_regular_per_day": per_day(after_regular), "warnings": warnings}

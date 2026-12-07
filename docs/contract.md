@@ -784,6 +784,8 @@ after_regular_per_day = floor(after_regular / days_left)
 `ForecastOut.saved_source` = `manual` | `savings_balance`. `PUT /months/{m}/plan {"saved_amount": null}` возвращает значение по умолчанию.
 
 
+**Отложено (S1, 2026-12-07).** `forecast.savings`: `total_kgs` — все неархивные копилки (`crypto`, `savings`) независимо от `in_forecast`; `month_start_kgs` — их остаток на 1-е 00:00; `this_month_kgs` = разница («из них в месяце»); `added_kgs` — остаток на начало месяца копилок **вне** прогноза. Настройка `forecast_include_savings` (bool, по умолчанию false): включена — (а) += `added_kgs` (и (б), «можно тратить»); деньги, пришедшие на копилку в месяце, в (а) уже через доходы — второй раз не входят. Прошедшие месяцы не меняются.
+
 ### 6.5 Средние обычные траты
 Окно — `avg_window_months` (3) последних **полных** месяцев до M (для декабря 2026: сентябрь–ноябрь).
 `regular(m) = − Σ amount_kgs` по `type='expense'` месяца m, **кроме**: категорий с `in_avg=0` (§4.3), операций `one_off=1`, одиночных трат с `|amount_kgs| ≥ avg_one_off_threshold` (15 000).

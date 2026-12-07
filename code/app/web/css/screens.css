@@ -780,3 +780,13 @@ body[data-route="setup"] .tabbar { display: none; }
 @media (max-width: 480px) {
   .fc-head.wide .t { flex-basis: calc(100% - 46px); }
 }
+/* S1: «Отложено» — вся копилка, приписка «из них в месяце», галочка «в общей сумме» */
+.sav-box { align-items: flex-start; }
+.sav-box .pick-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.sav-box .sav-usd { font-size: 13px; font-weight: 600; color: var(--text-3); }
+.sav-box .sav-sub { font-size: 13px; font-weight: 550; color: var(--text-2); }
+.sav-box .sav-keep { align-self: flex-start; font-size: 12.5px; padding: 2px 0; text-align: left; }
+.sav-toggle { flex: none; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 4px 2px; border-radius: 12px;
+  font-size: 11.5px; font-weight: 600; color: var(--text-2); max-width: 74px; text-align: center; line-height: 1.15; }
+.sav-toggle:active { background: var(--surface-2); }
+.ro .sav-toggle { pointer-events: none; }

@@ -20,6 +20,8 @@ DEFAULTS: dict = {
     "hints_enabled": True,
     "backup_keep": 30,
     "overdue_days": 60,
+    # S1 (2026-12-07): в «На руках» добавлять отложенное на копилках до начала месяца
+    "forecast_include_savings": False,
 }
 
 

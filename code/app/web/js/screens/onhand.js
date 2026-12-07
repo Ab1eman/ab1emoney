@@ -68,7 +68,9 @@ export async function mount(el, params, ctx) {
   function calc() {
     const tot = {};
     BLOCKS.forEach(b => { tot[b.k] = (fc[b.k]?.items || []).filter(included).reduce((s, it) => s + amountOf(it), 0); });
-    const a = tot.balances + tot.incomes + tot.returns - tot.obligations - tot.credit_payoff - tot.purchases;
+    // S1: галочка «Учитывать в общей сумме» — + отложенное на копилках до начала месяца (декабрьское уже в доходах)
+    const savOn = savingsOn(), savAdd = savOn ? (fc.savings?.added_kgs || 0) : 0;
+    const a = tot.balances + tot.incomes + tot.returns - tot.obligations - tot.credit_payoff - tot.purchases + savAdd;
     const sv = entityValue("month_plan", month, "saved_amount", undefined);
     const saved = sv === undefined ? fc.saved : sv === null ? savedDefault() : sv;
     const remaining = fc.avg_spend.remaining;
@@ -76,7 +78,29 @@ export async function mount(el, params, ctx) {
     const dl = Math.max(1, fc.days_left);
     const goals = fc.goals || 0;              // цели «в прогнозе»: отложить в этом месяце (волна 6), ядро вычитает так же
     const spendable = a - saved - goals, after = b - saved - goals;
-    return { tot, a, b, saved, goals, spendable, spd: Math.floor(spendable / dl), after, apd: Math.floor(after / dl) };
+    return { tot, a, b, saved, goals, spendable, spd: Math.floor(spendable / dl), after, apd: Math.floor(after / dl), savOn, savAdd };
+  }
+  /** S1: включена ли галочка (оптимистично — до ответа сервера); прошедший месяц — никогда. */
+  function savingsOn() {
+    if (!fc.savings || month < thisMonth()) return false;
+    const v = entityValue("settings", 1, "forecast_include_savings", undefined);
+    return v === undefined ? !!fc.savings.included : !!v;
+  }
+  function savingsCard(c) {
+    const sv = fc.savings, mGen = MONTHS_GEN[Number(month.slice(5)) - 1];
+    const mIn = mGen.replace(/я$/, "е").replace(/а$/, "е");
+    const usd = sv.items.filter(it => it.currency === "USD").reduce((s, it) => s + it.balance, 0);
+    const names = sv.items.map(it => it.name).join(", ");
+    const d = sv.this_month_kgs;
+    const delta = d ? `из них в ${mIn} ${money(d, { sign: true, round: true })}` : `в ${mIn} без изменений`;
+    return html`<div class="card saved-box sav-box">
+      <span class="acc-ico acc-crypto">${ico("piggy", { size: 20 })}</span>
+      <span class="pick-main"><small>Отложено${names ? ` · ${names}` : ""}</small>${money(sv.total_kgs, { round: true })}${usd && sv.items.every(it => it.currency === "USD") ? html` <span class="sav-usd">${money(usd, { cur: "USD", round: true })}</span>` : ""}
+        <span class="sav-sub">${delta}</span>
+        <button type="button" class="link-btn sav-keep" data-act="saved">не трогаю в ${mIn}: ${money(c.saved, { round: true })}${savedIsDefault() ? "" : " · вручную"}</button></span>
+      ${month < thisMonth() ? "" : html`<button type="button" class="sav-toggle" data-act="sav-inc" aria-pressed="${c.savOn ? "true" : "false"}">
+        <span class="check ${c.savOn ? "on" : ""}">${ico("check", { size: 16, stroke: 3 })}</span><span>в общей сумме</span></button>`}
+    </div>`;
   }
 
   function view() {
@@ -94,7 +118,7 @@ export async function mount(el, params, ctx) {
         <div class="hero-top"><div class="hero-label">${ico("wallet", { size: 16 })} На руках к ${endDay} ${MONTHS_GEN[Number(month.slice(5)) - 1]}</div>
           <button class="hero-pill" data-act="rate">${rateTxt} · ${rate.source === "manual" ? "ручной" : rate.source === "nbkr" ? "НБКР" : "авто"}</button></div>
         <div class="amt big ${fmtNum(Math.round(big / 100) * 100, { decimals: 0 }).length > 9 ? "long" : ""}" data-big data-tween data-val="${Math.round(big / 100) * 100}">${fmtNum(Math.round(big / 100) * 100, { decimals: 0 })}<small>&nbsp;сом</small></div>
-        <div class="hero-sub">${st.variant === "a" ? "все деньги месяца минус обязательные и кредитка" : `и это после обычных трат ≈ ${money(fc.avg_spend.per_day, { round: true })} в день`}</div>
+        <div class="hero-sub">${st.variant === "a" ? (c.savOn ? "все деньги месяца и отложенное, минус обязательные и кредитка" : "все деньги месяца минус обязательные и кредитка") : `и это после обычных трат ≈ ${money(fc.avg_spend.per_day, { round: true })} в день`}</div>
         ${balancesNote() ? html`<div class="hero-note">${balancesNote()}</div>` : ""}
         <div class="hero-variants">
           <button class="hero-cell ${st.variant === "a" ? "sel" : ""}" data-act="variant" data-v="a"><div class="k">(а) все деньги</div><div class="v" data-tween data-val="${c.a}">${fmtNum(c.a, { decimals: 0 })} <small>сом</small></div></button>
@@ -105,11 +129,11 @@ export async function mount(el, params, ctx) {
           <div class="hero-cell"><div class="k">В день · ${days(fc.days_left)}</div><div class="v" data-tween data-val="${c.spd}">${fmtNum(c.spd, { decimals: 0 })} <small>сом</small></div></div>
         </div>
       </div>
-      <button class="card saved-box" data-act="saved" style="text-align:left">
+      ${fc.savings ? savingsCard(c) : html`<button class="card saved-box" data-act="saved" style="text-align:left">
         <span class="acc-ico acc-crypto">${ico("piggy", { size: 20 })}</span>
         <span class="pick-main"><small>Отложил в ${MONTHS_GEN[Number(month.slice(5)) - 1].replace(/я$/, "е").replace(/а$/, "е")}${savedIsDefault() ? ` · остаток «${savingsAccount()?.name || "копилки"}»` : " · вручную"}</small>${money(c.saved, { round: true })}</span>
         <span class="link-btn">изменить</span>
-      </button>
+      </button>`}
       ${fc.goals != null ? html`<a class="card saved-box goals-box" href="#/goals">
         <span class="acc-ico">${ico("target", { size: 20 })}</span>
         <span class="pick-main"><small>Цели · отложить в этом месяце</small>${c.goals ? money(c.goals, { round: true }) : html`<span class="pick-none">нет целей в прогнозе</span>`}</span>
@@ -128,7 +152,7 @@ export async function mount(el, params, ctx) {
           <b>${money(fc.avg_spend.per_day)}</b> в день × ${days(fc.days_left)} = <b>${money(fc.avg_spend.remaining, { round: true })}</b>. Это разница между (а) и (б).</div></div>
       </div>
       <div class="card formula">
-        <b>(а)</b> = ${fmtNum(c.tot.balances, { decimals: 0 })} + ${fmtNum(c.tot.incomes, { decimals: 0 })} + ${fmtNum(c.tot.returns, { decimals: 0 })} − ${fmtNum(c.tot.obligations, { decimals: 0 })} − ${fmtNum(c.tot.credit_payoff, { decimals: 0 })} − ${fmtNum(c.tot.purchases, { decimals: 0 })} = <b>${fmtNum(c.a)}</b><br>
+        <b>(а)</b> = ${fmtNum(c.tot.balances, { decimals: 0 })} + ${fmtNum(c.tot.incomes, { decimals: 0 })} + ${fmtNum(c.tot.returns, { decimals: 0 })} − ${fmtNum(c.tot.obligations, { decimals: 0 })} − ${fmtNum(c.tot.credit_payoff, { decimals: 0 })} − ${fmtNum(c.tot.purchases, { decimals: 0 })}${c.savOn ? ` + отложено до ${fmtDate(month + "-01")} ${fmtNum(c.savAdd, { decimals: 0 })}` : ""} = <b>${fmtNum(c.a)}</b><br>
         <b>(б)</b> = (а) − ${fmtNum(fc.avg_spend.remaining, { decimals: 0 })} = <b>${fmtNum(c.b)}</b><br>
         Можно тратить = (а) − отложил ${fmtNum(c.saved, { decimals: 0 })}${c.goals ? ` − цели ${fmtNum(c.goals, { decimals: 0 })}` : ""} = <b>${fmtNum(c.spendable)}</b>; в день — ÷ ${fc.days_left}.<br>
         <span class="muted">Посчитано на ${fmtDate(fc.as_of.slice(0, 10), { year: true })} ${fc.as_of.slice(11, 16)}. Не записанные траты прогноз не видит — при сомнении поставь фактический остаток счёта в Настройках.</span>
@@ -156,7 +180,7 @@ export async function mount(el, params, ctx) {
         if (it.ref.entity === "expected_income" && it.status === "received") {
           return html`<div class="row fc-item got" data-act="edit" data-key="${it.ref.entity}:${it.ref.id}" role="button">
             <div class="row-lead"><span class="check-got" aria-label="Пришло">${ico("check", { size: 16, stroke: 3 })}</span></div>
-            <div class="row-main"><div class="row-title">${title}</div><div class="row-sub">пришло · учтено в остатках${sub ? ` · ${sub}` : ""}</div>
+            <div class="row-main"><div class="row-title">${title}</div><div class="row-sub">пришло · ${on ? "в сумме месяца" : "учтено в остатках"}${sub ? ` · ${sub}` : ""}</div>
               <button class="link-btn got-undo" data-act="unreceive" data-id="${it.ref.id}">вернуть в ожидаемые</button></div>
             <div class="row-side">${amt(b.sign * amountOf(it), { color: b.sign > 0 })}</div></div>`;
         }
@@ -201,7 +225,7 @@ export async function mount(el, params, ctx) {
   function savedSheet() {
     const c = calc();
     const s = openSheet({
-      title: "Сколько отложил",
+      title: fc.savings ? "Не трогаю в этом месяце" : "Сколько отложил",
       body: html`<label class="field"><span class="field-label">Из денег ${fmtMonth(month).toLowerCase()} — не трогаю</span>
           <input class="input input-lg" name="v" inputmode="decimal" value="${c.saved ? toInput(c.saved) : ""}"></label>
         <p class="field-hint">«Можно тратить» = (а) − отложил. По умолчанию отложенное = остаток «${savingsAccount()?.name || "копилки"}» (${money(savedDefault(), { round: true })}).</p>
@@ -264,6 +288,13 @@ export async function mount(el, params, ctx) {
       draw();
     }
     if (a === "saved") savedSheet();
+    if (a === "sav-inc") {                    // S1: настройка ядра; экран меняется сразу (оверлей), прогноз — тихо
+      const v = !savingsOn();
+      await entityPatch("settings", 1, { forecast_include_savings: v }, { path: "settings", label: "отложенное в сумме" });
+      if (S.meta?.settings) S.meta.settings.forecast_include_savings = v;
+      tg.haptic("select"); toast(v ? "Отложенное учитывается в сумме" : "Отложенное не входит в сумму");
+      draw(); invalidate("forecast"); syncSoon(700);
+    }
     if (a === "purchase-amount") {
       const id = Number(b.dataset.id);
       const src = vers["purchase:" + id];

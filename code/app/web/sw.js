@@ -6,7 +6,7 @@
 // (там SW активен, в отличие от iPhone) получал 401. Офлайн-копия данных — в IndexedDB (api.js), не здесь.
 // Моки (docs/fixtures, docs/examples) — сеть с запасным кэшем.
 // Записи (POST/PATCH/PUT/DELETE) НЕ трогаем: очередь — в api.js / IndexedDB.
-const VERSION = "budget-b3-v63"; // = BUILD в js/version.js
+const VERSION = "budget-b3-v64"; // = BUILD в js/version.js
 // Кэш — свой у каждой области: корень приложения и Mini App (/tg/) — два service worker на одном origin. Раньше у них было
 // одно имя кэша, а activate удалял «все чужие»: обновившийся первым стирал кэш второго (T6-11). Теперь имя с областью,
 // и activate трогает только свои старые кэши (и общие старого образца, без области).

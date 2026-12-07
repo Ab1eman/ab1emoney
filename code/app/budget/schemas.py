@@ -459,6 +459,7 @@ class SettingsOut(Out):
     hints_enabled: bool
     backup_keep: int                 # сколько резервных копий хранить
     overdue_days: int                # долг без обещания старше — просрочен (60)
+    forecast_include_savings: bool = False  # S1: в «На руках» + отложенное на копилках до начала месяца
 
 
 class SettingsPatch(In):
@@ -472,6 +473,7 @@ class SettingsPatch(In):
     hints_enabled: bool | None = None
     backup_keep: int | None = None
     overdue_days: Annotated[int, Field(ge=7, le=365)] | None = None
+    forecast_include_savings: Annotated[bool, Field(strict=True)] | None = None
 
 
 class SetupState(Out):
@@ -1597,6 +1599,26 @@ class AvgSpend(Out):
     excluded_note: str               # что не входит в средние
 
 
+class SavingsAccountLine(Out):
+    account_id: int
+    name: str
+    currency: Currency
+    balance: Money                   # в валюте счёта, на момент прогноза
+    balance_kgs: Money
+    month_start_kgs: Money           # на 1-е число 00:00
+    in_forecast: bool                # счёт уже сидит в «остатках» — в added_kgs не входит
+
+
+class ForecastSavings(Out):
+    """S1: «Отложено» — все неархивные копилки (crypto/savings), независимо от in_forecast."""
+    total_kgs: Money                 # вся сумма сейчас
+    month_start_kgs: Money           # на начало месяца
+    this_month_kgs: Money            # total − month_start (может быть < 0)
+    added_kgs: Money                 # что добавляется в (а) при included: начало месяца копилок вне прогноза
+    included: bool                   # настройка forecast_include_savings (у прошедших месяцев — false)
+    items: list[SavingsAccountLine]
+
+
 class ForecastOut(Out):
     """«На руках» — §6.4. Все суммы KGS, тыйыны."""
     month: Month
@@ -1611,6 +1633,7 @@ class ForecastOut(Out):
     obligations: ForecastBlock       # − ещё не оплаченные обязательные платежи
     credit_payoff: ForecastBlock     # − погасить кредитки целиком
     purchases: ForecastBlock         # − планируемые покупки месяца
+    savings: ForecastSavings | None = None  # S1: + отложенное до месяца, если savings.included
     on_hand_a: Money                 # (а)
     avg_spend: AvgSpend
     on_hand_b: Money                 # (б) = (а) − avg_spend.remaining
