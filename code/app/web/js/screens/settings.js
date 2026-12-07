@@ -50,7 +50,7 @@ export async function mount(el, params, ctx) {
 
       <div class="sec-title"><span>Счета</span></div>
       <div class="card list">${accounts().map(a => row({ lead: html`<span class="acc-ico acc-${a.kind}">${accIcon(a.kind)}</span>`, title: a.name,
-        sub: a.kind === "credit_card" ? `использовано ${money(a.credit_used)} из ${money(a.credit_limit, { round: true })}` : `${money(a.balance, { cur: a.currency })} на ${fmtDate(a.balance_as_of?.slice(0, 10))}`,
+        sub: a.kind === "credit_card" ? (a.balance > 0 ? `свои ${money(a.balance)} сверху · доступно ${money(a.credit_available)}` : `использовано ${money(a.credit_used)} из ${money(a.credit_limit, { round: true })}`) : `${money(a.balance, { cur: a.currency })} на ${fmtDate(a.balance_as_of?.slice(0, 10))}`,
         side: s.default_account_id === a.id ? badge("по умолчанию", "accent") : "", act: "acc", attrs: `data-id="${a.id}"`, chevron: true }))}</div>
       <p class="field-hint" style="padding:0 4px">Тап по счёту — «сейчас на счёте столько» (снимок остатка), счёт по умолчанию и слова, по которым ввод узнаёт счёт.</p>
 
@@ -158,14 +158,17 @@ export async function mount(el, params, ctx) {
   });
 
   function accSheet(a) {
+    const credit = a.kind === "credit_card";
+    const cst = { own: credit && a.balance > 0 };  // S3: кредитка «в плюсе» — свои деньги сверх лимита
     const s = openSheet({ roOk: true,
       title: a.name,
-      body: html`<label class="field"><span class="field-label">${a.kind === "credit_card" ? "Сколько использовано сейчас, сом" : `Сколько на счёте сейчас, ${a.currency === "USD" ? "$" : "сом"}`}</span>
-          <input class="input input-lg" name="bal" inputmode="decimal" value="${toInput(a.kind === "credit_card" ? a.credit_used : a.balance)}"></label>
+      body: html`${credit ? html`<div class="chips" data-own>${chip("долг по карте", { on: !cst.own, act: "own", val: "" })}${chip("свои сверху лимита", { on: cst.own, act: "own", val: "1" })}</div>` : ""}
+        <label class="field"><span class="field-label" data-ballbl>${credit ? (cst.own ? "Сколько своих денег на карте, сом" : "Сколько использовано сейчас, сом") : `Сколько на счёте сейчас, ${a.currency === "USD" ? "$" : "сом"}`}</span>
+          <input class="input input-lg" name="bal" inputmode="decimal" value="${toInput(credit ? (cst.own ? a.balance : a.credit_used) : a.balance)}"></label>
         <p class="field-hint">Снимок остатка: дальше остаток считается от него + новые операции. Полезно, если что-то не записал.</p>
         <button class="btn btn-primary btn-lg btn-block" data-ok>Сохранить остаток</button>
         ${set().default_account_id !== a.id ? html`<button class="btn btn-block" data-def>Сделать счётом по умолчанию</button>` : ""}
-        ${a.kind !== "credit_card" ? toggle("inf", a.in_forecast, { label: "Учитывать в «На руках»" }) : ""}
+        ${toggle("inf", a.in_forecast, { label: credit ? "Свои деньги на карте — в «На руках» (долг вычитается всегда)" : "Учитывать в «На руках»" })}
         ${Array.isArray(a.text_aliases) ? html`<label class="field"><span class="field-label">Как называю в тексте</span>
           <input class="input" name="words" autocomplete="off" autocapitalize="off" placeholder="например: кредитка, кк" value="${a.text_aliases.join(", ")}"></label>
         <p class="field-hint">По этим словам быстрый ввод и бот понимают счёт: «такси 300 кк». По одному слову через запятую; слово — только у одного счёта.</p>
@@ -187,12 +190,18 @@ export async function mount(el, params, ctx) {
         err.textContent = e.details?.fields?.text_aliases || e.message; err.hidden = false;
       }
     });
+    on(s.body, "click", "[data-act=own]", b => {
+      cst.own = !!b.dataset.val;
+      s.body.querySelectorAll("[data-act=own]").forEach(x => x.classList.toggle("on", x === b));
+      s.body.querySelector("[data-ballbl]").textContent = cst.own ? "Сколько своих денег на карте, сом" : "Сколько использовано сейчас, сом";
+    });
     s.body.querySelector("[data-ok]").onclick = async () => {
       const v = parseAmount(s.body.querySelector("[name=bal]").value);
       if (v === null) return;
-      const balance = a.kind === "credit_card" ? -Math.abs(v) : v;
+      const balance = credit ? (cst.own ? Math.abs(v) : -Math.abs(v)) : v;
       await apiSend("POST", `accounts/${a.id}/snapshots`, { balance }, { label: `остаток ${a.name}` });
-      a.balance = balance; if (a.kind === "credit_card") { a.credit_used = Math.abs(v); a.credit_available = a.credit_limit - Math.abs(v); }
+      a.balance = balance;
+      if (credit) { a.credit_used = Math.max(-balance, 0); a.credit_available = a.credit_limit - a.credit_used + Math.max(balance, 0); }
       invalidate("forecast"); toast("Остаток записан"); s.close(); draw();
     };
     s.body.querySelector("[data-def]")?.addEventListener("click", async () => { await patchSettings({ default_account_id: a.id }); s.close(); draw(); });

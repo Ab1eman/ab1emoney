@@ -285,7 +285,7 @@ class AccountOut(Out):
     balance_kgs: Money               # по действующему курсу на сейчас
     balance_as_of: TS
     credit_used: Money | None        # только кредитка: использовано (>= 0)
-    credit_available: Money | None   # только кредитка: лимит − использовано
+    credit_available: Money | None   # только кредитка: лимит − использовано + свои сверху (баланс > 0)
     text_aliases: list[str]          # «как называю в тексте»: по этим словам ввод и бот узнают счёт
     version: int
 

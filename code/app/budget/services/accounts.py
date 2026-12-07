@@ -72,7 +72,8 @@ def account_out(conn: sqlite3.Connection, acc: dict, at: str | None = None) -> d
     used = available = None
     if acc["kind"] == "credit_card":
         used = max(-balance, 0)
-        available = None if acc["credit_limit"] is None else acc["credit_limit"] - used
+        # S3 (2026-12-07): свои деньги сверх лимита (карта «в плюсе») добавляются к доступному
+        available = None if acc["credit_limit"] is None else acc["credit_limit"] - used + max(balance, 0)
     return {
         "id": acc["id"], "code": acc["code"], "name": acc["name"], "kind": acc["kind"], "currency": acc["currency"],
         "credit_limit": acc["credit_limit"], "transfer_fee_bp": acc["transfer_fee_bp"],

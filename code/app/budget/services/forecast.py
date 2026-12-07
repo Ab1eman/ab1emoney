@@ -133,10 +133,16 @@ def forecast(conn: sqlite3.Connection, month: str | None = None) -> dict:
             used = out["credit_used"]
             credit_items.append(_line(f"{acc['name']} — погасить целиком", used, acc["currency"],
                                       kgs(used, acc["currency"]), None, "due", True, "account", acc["id"]))
+            # S3: карта «в плюсе» — свои деньги сверх лимита; это остаток, как у прочих счетов (in_forecast)
+            if out["balance"] > 0 and acc["in_forecast"]:
+                balance_items.append(_line(f"{acc['name']} — свои деньги", out["balance"], acc["currency"],
+                                           out["balance_kgs"], None, "balance", True, "account", acc["id"]))
+            elif out["balance"] > 0:
+                excluded.append(acc["name"])
         elif acc["in_forecast"]:
             balance_items.append(_line(acc["name"], out["balance"], acc["currency"], out["balance_kgs"], None,
                                        "balance", True, "account", acc["id"]))
-        else:
+        elif acc["kind"] not in plan.SAVINGS_KINDS:   # S3: копилка вне прогноза показана в «Отложено» — не «выключена»
             excluded.append(acc["name"])
     # T4-2 (решение 9): выключенные счета — честная тихая строка, без призыва включить
     if excluded and not balance_items:

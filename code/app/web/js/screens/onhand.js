@@ -51,10 +51,13 @@ export async function mount(el, params, ctx) {
 
   const field = { expected_income: "include_in_forecast", promise: "include_in_forecast", purchase: "include_in_forecast", obligation: "include_in_forecast", account: "in_forecast" };
   const gone = it => entityValue(it.ref.entity, it.ref.id, "_deleted", false);
+  // S3: у кредитки две строки — «погасить» (долг, всегда в расчёте) и «свои деньги» (остаток, флаг счёта) — разные ключи
+  const keyOf = it => (fc.credit_payoff?.items || []).includes(it) ? `credit:${it.ref.id}` : `${it.ref.entity}:${it.ref.id}`;
   const included = it => {
     if (gone(it)) return false;
-    const lk = `${it.ref.entity}:${it.ref.id}`;
+    const lk = keyOf(it);
     if (lk in st.local) return st.local[lk];
+    if (lk.startsWith("credit:")) return it.included;
     const f = field[it.ref.entity];
     // S2: доход на копилку — «Отложено»: пришёл → уже в её остатке; ждём → в сумме только с галочкой
     if (it.ref.entity === "expected_income" && it.status === "received") return it.included; // пришло — решает ядро
@@ -198,7 +201,7 @@ export async function mount(el, params, ctx) {
             <div class="row-side">${amt(b.sign * amountOf(it), { color: b.sign > 0 && (on || (got && !it.to_savings)) })}</div></div>`;
         }
         return html`<div class="row fc-item ${on ? "" : "off"}" ${editable ? raw(`data-act="edit" data-key="${it.ref.entity}:${it.ref.id}" role="button"`) : ""}>
-          <div class="row-lead"><button type="button" class="check-btn" data-act="inc" data-key="${it.ref.entity}:${it.ref.id}" aria-pressed="${on ? "true" : "false"}" aria-label="Учитывать в прогнозе"><span class="check ${on ? "on" : ""}">${ico("check", { size: 16, stroke: 3 })}</span></button></div>
+          <div class="row-lead"><button type="button" class="check-btn" data-act="inc" data-key="${keyOf(it)}" aria-pressed="${on ? "true" : "false"}" aria-label="Учитывать в прогнозе"><span class="check ${on ? "on" : ""}">${ico("check", { size: 16, stroke: 3 })}</span></button></div>
           <div class="row-main"><div class="row-title">${title}</div>${sub ? html`<div class="row-sub">${sub}</div>` : ""}</div>
           <div class="row-side">${unknown ? html`<button class="btn btn-sm btn-soft" data-act="purchase-amount" data-id="${it.ref.id}">сумма</button>` : amt(b.sign * amountOf(it), { color: b.sign > 0 })}</div></div>`;
       })}${addable ? html`<button type="button" class="fc-add-row" data-act="add" data-k="${b.k}">${ico("plus", { size: 18 })} Добавить ${addable}</button>` : ""}</div></div>`;
@@ -291,12 +294,12 @@ export async function mount(el, params, ctx) {
     if (a === "inc") {
       if (e.target.closest("[data-act=purchase-amount]")) return;
       const [ent, idS] = b.dataset.key.split(":"); const id = Number(idS);
-      const item = BLOCKS.flatMap(x => fc[x.k]?.items || []).find(it => it.ref.entity === ent && it.ref.id === id);
+      const item = BLOCKS.flatMap(x => fc[x.k]?.items || []).find(it => keyOf(it) === b.dataset.key);
       const now = !included(item);
       tg.haptic("select");
       const f = field[ent];
       const src = vers[b.dataset.key];
-      if (f && src && !(ent === "account" && fc.credit_payoff.items.some(x => x.ref.id === id && x.ref.entity === "account"))) {
+      if (f && src) {
         const path = { expected_income: `incomes/${id}`, promise: `promises/${id}`, purchase: `purchases/${id}`, obligation: `obligations/${id}`, account: `accounts/${id}` }[ent];
         await entityPatch(ent, id, { [f]: now }, { path, body: { version: src.version, [f]: now }, label: now ? "учитывать в прогнозе" : "не учитывать в прогнозе" });
       } else {
