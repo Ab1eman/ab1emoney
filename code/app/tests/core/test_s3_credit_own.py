@@ -47,7 +47,8 @@ def test_own_money_on_card_follows_account_flag(client, db):
     with db.write() as conn:
         conn.execute("UPDATE accounts SET in_forecast=0 WHERE id=?", (c["id"],))
     off = get(client, "/forecast?month=2026-12")
-    assert not lines(off, "balances", c["id"])
+    own_off = lines(off, "balances", c["id"])                # S4: строка есть, галочка снята
+    assert len(own_off) == 1 and own_off[0]["included"] is False
     payoff = lines(off, "credit_payoff", c["id"])
     assert payoff and payoff[0]["amount_kgs"] == 0
     with db.write() as conn:

@@ -134,18 +134,22 @@ def forecast(conn: sqlite3.Connection, month: str | None = None) -> dict:
             credit_items.append(_line(f"{acc['name']} — погасить целиком", used, acc["currency"],
                                       kgs(used, acc["currency"]), None, "due", True, "account", acc["id"]))
             # S3: карта «в плюсе» — свои деньги сверх лимита; это остаток, как у прочих счетов (in_forecast)
-            if out["balance"] > 0 and acc["in_forecast"]:
+            if out["balance"] > 0:
                 balance_items.append(_line(f"{acc['name']} — свои деньги", out["balance"], acc["currency"],
-                                           out["balance_kgs"], None, "balance", True, "account", acc["id"]))
-            elif out["balance"] > 0:
-                excluded.append(acc["name"])
-        elif acc["in_forecast"]:
+                                           out["balance_kgs"], None, "balance", bool(acc["in_forecast"]),
+                                           "account", acc["id"]))
+                if not acc["in_forecast"]:
+                    excluded.append(acc["name"])
+        elif acc["kind"] in plan.SAVINGS_KINDS and not acc["in_forecast"]:
+            continue                                  # S3: копилка вне прогноза — в «Отложено», не здесь
+        else:
+            # S4 (2026-12-08): выключенный счёт остаётся строкой блока (галочка снята) — чтобы включить обратно
             balance_items.append(_line(acc["name"], out["balance"], acc["currency"], out["balance_kgs"], None,
-                                       "balance", True, "account", acc["id"]))
-        elif acc["kind"] not in plan.SAVINGS_KINDS:   # S3: копилка вне прогноза показана в «Отложено» — не «выключена»
-            excluded.append(acc["name"])
+                                       "balance", bool(acc["in_forecast"]), "account", acc["id"]))
+            if not acc["in_forecast"]:
+                excluded.append(acc["name"])
     # T4-2 (решение 9): выключенные счета — честная тихая строка, без призыва включить
-    if excluded and not balance_items:
+    if excluded and not any(it["included"] for it in balance_items):
         balances_note = "Остатки счетов не учитываются"
     elif excluded:
         balances_note = "Не учитываются остатки: " + ", ".join(excluded)
