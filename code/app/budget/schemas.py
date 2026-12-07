@@ -1583,6 +1583,7 @@ class ForecastLine(Out):
     status: str                      # 'expected' | 'received' | 'paid' | 'due' | 'unknown_amount' | 'excluded'
     included: bool
     ref: Ref | None
+    to_savings: bool = False         # S2: доход на копилку вне прогноза — «Отложено», в (а) только с галочкой
 
 
 class ForecastBlock(Out):

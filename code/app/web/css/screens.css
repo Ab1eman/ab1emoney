@@ -495,6 +495,10 @@ body[data-route="setup"] .tabbar { display: none; }
 /* «На руках»: доход уже пришёл — не галочка «учитывать», а отметка «пришло» */
 .check-got { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; background: var(--pos); color: var(--on-pos); margin: 0 6px; }
 .fc-item.got .got-undo { font-size: 13px; padding: 2px 0; margin-top: 2px; }
+/* S2: доход «ждём» — пустой кружок (нажать → «пришло») */
+.check-wait { width: 28px; height: 28px; border-radius: 50%; display: block; margin: 0 6px; box-shadow: inset 0 0 0 2px var(--surface-3); }
+.check-btn:active .check-wait { background: var(--pos-soft); }
+.fc-item.to-sav .row-sub { color: var(--accent); }
 
 /* v34: ошибка поля (слова счёта) */
 .field-err { font-size: 13px; color: var(--neg); margin: -4px 0 6px; }
@@ -612,12 +616,12 @@ body[data-route="setup"] .tabbar { display: none; }
    держать их одинаковыми. Строки, которые открывают карточку (операция, платёж, доход, событие долга), остаются:
    карточка в режиме просмотра — без полей и кнопок записи (ui.js .ro-sheet). */
 .ro :is([data-act^="add-"], .icon-btn[data-act="edit"], [data-act="alias-add"], [data-act="recv"], [data-act="pur-amt"], [data-act="purchase-amount"],
-  [data-act="unreceive"], [data-act="g-up"], [data-act="g-down"], [data-act="g-edit"], [data-act="c-up"], [data-act="c-down"], .cat-tools,
+  [data-act="g-up"], [data-act="g-down"], [data-act="g-edit"], [data-act="c-up"], [data-act="c-down"], .cat-tools,
   [data-act="place-edit"], [data-act="place-merge"], [data-act="borrow"], [data-act="repay-mine"], [data-act="lent"], [data-act="repaid"],
   [data-act="remind"], [data-act="share"], [data-act="quick"], [data-act="gp-edit"], [data-act="toggle-done"], .saved-box .link-btn,
   [data-act="notes"] .card-head .ico, .alias-chips .x, .no-loans .btn) { display: none !important; }
 /* видны, но не нажимаются: галочка «учитывать», аватар, заметки, «отложил», строки категорий */
-.ro :is(.check-btn[data-act="inc"], [data-act="photo"], [data-act="notes"], [data-act="saved"], [data-act="alias-del"], [data-act="c-edit"]) { pointer-events: none; cursor: default; }
+.ro :is(.check-btn[data-act="inc"], .check-btn[data-act="got"], .check-btn[data-act="unreceive"], [data-act="photo"], [data-act="notes"], [data-act="saved"], [data-act="alias-del"], [data-act="c-edit"]) { pointer-events: none; cursor: default; }
 .ro .check-btn[data-act="inc"] .check:not(.on) { opacity: .5; }
 /* лист-карточка в режиме просмотра: поля — как текст, кнопок записи нет, выбор не нажимается */
 .ro-sheet .sheet-body .btn:not(.ro-keep), .ro-sheet .sheet-foot .btn:not(.ro-keep), .ro-sheet .sheet-body .link-btn:not(.ro-keep), .ro-sheet .key.save { display: none !important; }

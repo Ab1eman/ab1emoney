@@ -50,9 +50,9 @@ def avg_spend(conn: sqlite3.Connection, month: str, days_left: int) -> dict:
 
 
 def _line(title: str, amount: int | None, currency: str, amount_kgs: int, on: str | None, status: str,
-          included: bool, entity: str, ident: int) -> dict:
+          included: bool, entity: str, ident: int, to_savings: bool = False) -> dict:
     return {"title": title, "amount": amount, "currency": currency, "amount_kgs": amount_kgs, "date": on,
-            "status": status, "included": included, "ref": {"entity": entity, "id": ident}}
+            "status": status, "included": included, "ref": {"entity": entity, "id": ident}, "to_savings": to_savings}
 
 
 def _block(items: list[dict]) -> dict:
@@ -70,12 +70,26 @@ def _received_outside(conn: sqlite3.Connection, e: dict) -> dict | None:
                             "AND (a.in_forecast=0 OR a.is_archived=1)", (e["operation_id"],))
 
 
-def _savings(conn: sqlite3.Connection, accs: list, month: str, at: str, past: bool, kgs) -> dict:
-    """S1: «Отложено» — все неархивные копилки, независимо от in_forecast (решение 9 не трогаем).
+def _to_savings(conn: sqlite3.Connection, e: dict) -> bool:
+    """S2: деньги ожидания лежат (пришло) или лягут (ждём) на копилку вне прогноза — это «Отложено», не «На руках».
+    Счёт — операции «пришло», иначе указанный в ожидании."""
+    acc = None
+    if e["operation_id"]:
+        acc = common.row(conn, "SELECT a.* FROM operations o JOIN accounts a ON a.id=o.account_id "
+                               "WHERE o.id=? AND o.deleted_at IS NULL", (e["operation_id"],))
+    if acc is None and e["account_id"]:
+        acc = common.row(conn, "SELECT * FROM accounts WHERE id=?", (e["account_id"],))
+    return bool(acc) and acc["kind"] in plan.SAVINGS_KINDS and not acc["in_forecast"] and not acc["is_archived"]
 
-    В (а) по настройке forecast_include_savings добавляется только остаток на начало месяца и только у копилок
-    вне прогноза: деньги, пришедшие на копилку в этом месяце, уже сидят в доходах месяца, а копилка в прогнозе —
-    в «остатках». Прошедшие месяцы не меняются.
+
+def _savings(conn: sqlite3.Connection, accs: list, month: str, at: str, past: bool, kgs) -> dict:
+    """S1/S2: «Отложено» — все неархивные копилки, независимо от in_forecast (решение 9 не трогаем).
+
+    Логика владельца (2026-12-07): деньги на копилке — отложены, «на руках» они, только когда выведены
+    на банк. Поэтому доход, пришедший на копилку, в доходы месяца не входит — он в остатке копилки. Галочка
+    forecast_include_savings добавляет в (а) весь текущий остаток копилок вне прогноза (копилка в прогнозе уже
+    в «остатках») и ожидаемые доходы на копилку. this_month_kgs — для подписи «из них в декабре».
+    Прошедшие месяцы галочка не меняет.
     """
     start_at = f"{timeutil.month_bounds(month)[0].isoformat()}T00:00:00+06:00"
     items, total, start_total, added = [], 0, 0, 0
@@ -88,7 +102,7 @@ def _savings(conn: sqlite3.Connection, accs: list, month: str, at: str, past: bo
         total += bal_kgs
         start_total += start_kgs
         if not acc["in_forecast"]:
-            added += max(start_kgs, 0)
+            added += max(bal_kgs, 0)
         items.append({"account_id": acc["id"], "name": acc["name"], "currency": acc["currency"], "balance": bal,
                       "balance_kgs": bal_kgs, "month_start_kgs": start_kgs, "in_forecast": bool(acc["in_forecast"])})
     included = bool(settings.get(conn, "forecast_include_savings")) and not past
@@ -139,11 +153,16 @@ def forecast(conn: sqlite3.Connection, month: str | None = None) -> dict:
             continue
         waiting = e["status"] == "expected"
         amount_kgs, included = plan.income_out(conn, e)["amount_kgs"], waiting and bool(e["include_in_forecast"])
-        got = _received_outside(conn, e) if e["status"] == "received" and e["include_in_forecast"] else None
-        if got:          # T5-R1: пришло на счёт вне (а) — деньги в прогноз идут этой строкой, не остатком
+        to_sav = _to_savings(conn, e)
+        got = _received_outside(conn, e) if e["status"] == "received" else None   # S2: пришло — деньги есть, флаг «учитывать» — про ожидание
+        if to_sav:       # S2: на копилку — это «Отложено»: пришло → уже в её остатке; ждём → в (а) только с галочкой
+            if got:
+                amount_kgs = kgs(got["amount"], got["currency"])
+            included = included and savings_block["included"]
+        elif got:        # T5-R1: пришло на счёт вне (а) — деньги в прогноз идут этой строкой, не остатком
             amount_kgs, included = kgs(got["amount"], got["currency"]), True
         income_items.append(_line(e["title"], e["amount"], e["currency"], amount_kgs, e["window_from"], e["status"],
-                                  included, "expected_income", e["id"]))
+                                  included, "expected_income", e["id"], to_sav))
 
     return_items = []
     left_to_expect: dict[int, int] = {}
@@ -204,7 +223,7 @@ def forecast(conn: sqlite3.Connection, month: str | None = None) -> dict:
     obligations, credit, purchases = _block(obligation_items), _block(credit_items), _block(purchase_items)
     on_hand_a = (balances["total"] + incomes["total"] + returns["total"]
                  - obligations["total"] - credit["total"] - purchases["total"])
-    if savings_block["included"]:                     # S1: отложенное до начала месяца
+    if savings_block["included"]:                     # S1/S2: весь остаток копилок вне прогноза
         on_hand_a += savings_block["added_kgs"]
     avg = avg_spend(conn, month, days_left)
     on_hand_b = on_hand_a - avg["remaining"]

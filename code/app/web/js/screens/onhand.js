@@ -6,7 +6,7 @@ import { html, raw, render, ico, amt, badge, openSheet, toast, on, $, empty, ske
 import { fmtRate, money, fmtNum, fmtMonth, fmtWindow, fmtDate, parseAmount, toInput, todayStr, days, thisMonth, addMonths, MONTHS_GEN } from "../format.js";
 import { savingsAccount } from "../store.js";
 import { S, entityPatch, entityValue, applyEntity, onChange, onStale } from "../store.js";
-import { obligationSheet, incomeSheet, purchaseSheet, unreceiveIncome, linkReceived } from "./planforms.js";
+import { obligationSheet, incomeSheet, purchaseSheet, unreceiveIncome, linkReceived, receiveSheet } from "./planforms.js";
 import { apiGet, apiSend, invalidate, isMock } from "../api.js";
 import { topbar, monthFrom } from "./common.js";
 import { tg } from "../tg.js";
@@ -56,6 +56,12 @@ export async function mount(el, params, ctx) {
     const lk = `${it.ref.entity}:${it.ref.id}`;
     if (lk in st.local) return st.local[lk];
     const f = field[it.ref.entity];
+    // S2: доход на копилку — «Отложено»: пришёл → уже в её остатке; ждём → в сумме только с галочкой
+    if (it.ref.entity === "expected_income" && it.status === "received") return it.included; // пришло — решает ядро
+    if (it.to_savings) {
+      const raw = vers[lk]?.include_in_forecast ?? it.included;
+      return !!entityValue(it.ref.entity, it.ref.id, f, raw) && savingsOn();
+    }
     return f ? entityValue(it.ref.entity, it.ref.id, f, it.included) : it.included;
   };
   const amountOf = it => {
@@ -68,7 +74,7 @@ export async function mount(el, params, ctx) {
   function calc() {
     const tot = {};
     BLOCKS.forEach(b => { tot[b.k] = (fc[b.k]?.items || []).filter(included).reduce((s, it) => s + amountOf(it), 0); });
-    // S1: галочка «Учитывать в общей сумме» — + отложенное на копилках до начала месяца (декабрьское уже в доходах)
+    // S1/S2: галочка «в общей сумме» — + весь остаток копилок вне прогноза (доход на копилку в «Ждём» не входит)
     const savOn = savingsOn(), savAdd = savOn ? (fc.savings?.added_kgs || 0) : 0;
     const a = tot.balances + tot.incomes + tot.returns - tot.obligations - tot.credit_payoff - tot.purchases + savAdd;
     const sv = entityValue("month_plan", month, "saved_amount", undefined);
@@ -118,7 +124,7 @@ export async function mount(el, params, ctx) {
         <div class="hero-top"><div class="hero-label">${ico("wallet", { size: 16 })} На руках к ${endDay} ${MONTHS_GEN[Number(month.slice(5)) - 1]}</div>
           <button class="hero-pill" data-act="rate">${rateTxt} · ${rate.source === "manual" ? "ручной" : rate.source === "nbkr" ? "НБКР" : "авто"}</button></div>
         <div class="amt big ${fmtNum(Math.round(big / 100) * 100, { decimals: 0 }).length > 9 ? "long" : ""}" data-big data-tween data-val="${Math.round(big / 100) * 100}">${fmtNum(Math.round(big / 100) * 100, { decimals: 0 })}<small>&nbsp;сом</small></div>
-        <div class="hero-sub">${st.variant === "a" ? (c.savOn ? "все деньги месяца и отложенное, минус обязательные и кредитка" : "все деньги месяца минус обязательные и кредитка") : `и это после обычных трат ≈ ${money(fc.avg_spend.per_day, { round: true })} в день`}</div>
+        <div class="hero-sub">${st.variant === "a" ? (c.savOn ? "деньги месяца и отложенное, минус обязательные и кредитка" : fc.savings ? "деньги месяца без отложенного, минус обязательные и кредитка" : "все деньги месяца минус обязательные и кредитка") : `и это после обычных трат ≈ ${money(fc.avg_spend.per_day, { round: true })} в день`}</div>
         ${balancesNote() ? html`<div class="hero-note">${balancesNote()}</div>` : ""}
         <div class="hero-variants">
           <button class="hero-cell ${st.variant === "a" ? "sel" : ""}" data-act="variant" data-v="a"><div class="k">(а) все деньги</div><div class="v" data-tween data-val="${c.a}">${fmtNum(c.a, { decimals: 0 })} <small>сом</small></div></button>
@@ -152,7 +158,7 @@ export async function mount(el, params, ctx) {
           <b>${money(fc.avg_spend.per_day)}</b> в день × ${days(fc.days_left)} = <b>${money(fc.avg_spend.remaining, { round: true })}</b>. Это разница между (а) и (б).</div></div>
       </div>
       <div class="card formula">
-        <b>(а)</b> = ${fmtNum(c.tot.balances, { decimals: 0 })} + ${fmtNum(c.tot.incomes, { decimals: 0 })} + ${fmtNum(c.tot.returns, { decimals: 0 })} − ${fmtNum(c.tot.obligations, { decimals: 0 })} − ${fmtNum(c.tot.credit_payoff, { decimals: 0 })} − ${fmtNum(c.tot.purchases, { decimals: 0 })}${c.savOn ? ` + отложено до ${fmtDate(month + "-01")} ${fmtNum(c.savAdd, { decimals: 0 })}` : ""} = <b>${fmtNum(c.a)}</b><br>
+        <b>(а)</b> = ${fmtNum(c.tot.balances, { decimals: 0 })} + ${fmtNum(c.tot.incomes, { decimals: 0 })} + ${fmtNum(c.tot.returns, { decimals: 0 })} − ${fmtNum(c.tot.obligations, { decimals: 0 })} − ${fmtNum(c.tot.credit_payoff, { decimals: 0 })} − ${fmtNum(c.tot.purchases, { decimals: 0 })}${c.savOn ? ` + отложено ${fmtNum(c.savAdd, { decimals: 0 })}` : ""} = <b>${fmtNum(c.a)}</b><br>
         <b>(б)</b> = (а) − ${fmtNum(fc.avg_spend.remaining, { decimals: 0 })} = <b>${fmtNum(c.b)}</b><br>
         Можно тратить = (а) − отложил ${fmtNum(c.saved, { decimals: 0 })}${c.goals ? ` − цели ${fmtNum(c.goals, { decimals: 0 })}` : ""} = <b>${fmtNum(c.spendable)}</b>; в день — ÷ ${fc.days_left}.<br>
         <span class="muted">Посчитано на ${fmtDate(fc.as_of.slice(0, 10), { year: true })} ${fc.as_of.slice(11, 16)}. Не записанные траты прогноз не видит — при сомнении поставь фактический остаток счёта в Настройках.</span>
@@ -177,12 +183,19 @@ export async function mount(el, params, ctx) {
           it.currency === "USD" ? `$${fmtNum(it.amount)}` : null, unknown ? "сумма неизвестна" : null].filter(Boolean).join(" · ");
         const editable = ["expected_income", "obligation", "purchase"].includes(it.ref.entity) || it.ref.entity === "promise";
         // доход уже пришёл: он в остатках счетов, а не в «ждём» — не пустая галочка (выглядело как «снялась»), а «✓ пришло» и «вернуть»
-        if (it.ref.entity === "expected_income" && it.status === "received") {
-          return html`<div class="row fc-item got" data-act="edit" data-key="${it.ref.entity}:${it.ref.id}" role="button">
-            <div class="row-lead"><span class="check-got" aria-label="Пришло">${ico("check", { size: 16, stroke: 3 })}</span></div>
-            <div class="row-main"><div class="row-title">${title}</div><div class="row-sub">пришло · ${on ? "в сумме месяца" : "учтено в остатках"}${sub ? ` · ${sub}` : ""}</div>
-              <button class="link-btn got-undo" data-act="unreceive" data-id="${it.ref.id}">вернуть в ожидаемые</button></div>
-            <div class="row-side">${amt(b.sign * amountOf(it), { color: b.sign > 0 })}</div></div>`;
+        // S2: у доходов одна логика — кружок «ждём» → нажал → «пришло» (куда, сколько) → зелёная галочка;
+        // нажал галочку → «вернуть в ожидаемые». «Учитывать в прогнозе» — внутри карточки дохода.
+        if (it.ref.entity === "expected_income") {
+          const got = it.status === "received";
+          const counted = entityValue("expected_income", it.ref.id, "include_in_forecast", vers[`expected_income:${it.ref.id}`]?.include_in_forecast ?? true);
+          const where = it.to_savings ? (got ? "в отложенном" : "→ в отложенное") : got ? (on ? "в сумме месяца" : "учтено в остатках") : counted ? null : "не в прогнозе";
+          const cap = [got ? "пришло" : null, where, sub || null].filter(Boolean).join(" · ");
+          return html`<div class="row fc-item ${got ? "got" : ""} ${!got && !counted ? "off" : ""} ${it.to_savings ? "to-sav" : ""}" data-act="edit" data-key="${it.ref.entity}:${it.ref.id}" role="button">
+            <div class="row-lead">${got
+              ? html`<button type="button" class="check-btn" data-act="unreceive" data-id="${it.ref.id}" aria-label="Пришло — вернуть в ожидаемые"><span class="check-got">${ico("check", { size: 16, stroke: 3 })}</span></button>`
+              : html`<button type="button" class="check-btn" data-act="got" data-id="${it.ref.id}" aria-label="Отметить «пришло»"><span class="check-wait"></span></button>`}</div>
+            <div class="row-main"><div class="row-title">${title}</div>${cap ? html`<div class="row-sub">${cap}</div>` : ""}</div>
+            <div class="row-side">${amt(b.sign * amountOf(it), { color: b.sign > 0 && (on || (got && !it.to_savings)) })}</div></div>`;
         }
         return html`<div class="row fc-item ${on ? "" : "off"}" ${editable ? raw(`data-act="edit" data-key="${it.ref.entity}:${it.ref.id}" role="button"`) : ""}>
           <div class="row-lead"><button type="button" class="check-btn" data-act="inc" data-key="${it.ref.entity}:${it.ref.id}" aria-pressed="${on ? "true" : "false"}" aria-label="Учитывать в прогнозе"><span class="check ${on ? "on" : ""}">${ico("check", { size: 16, stroke: 3 })}</span></button></div>
@@ -255,6 +268,11 @@ export async function mount(el, params, ctx) {
     if (a === "recv") { // FM T4-4: доход уже записан — привязать его к ожиданию (новую запись не создаём)
       const src = vers["expected_income:" + b.dataset.id];
       if (src) await linkReceived(applyEntity("expected_income", src), Number(b.dataset.op), b.dataset.day ? fmtDate(b.dataset.day) : "", { onDone: reloadSoon });
+      return;
+    }
+    if (a === "got") {
+      const src = vers["expected_income:" + b.dataset.id];
+      if (src) receiveSheet(applyEntity("expected_income", src), { onDone: reloadSoon });
       return;
     }
     if (a === "unreceive") {

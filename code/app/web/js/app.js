@@ -36,7 +36,7 @@ const RO_CLOSED = new Set(["import", "hints", "telegram", "setup"]);
 // кнопки записи на экранах (не в листах): в режиме просмотра нажатие гасится, сами кнопки скрыты CSS (screens.css, .ro …)
 const RO_WRITE = ['.fc-add', '[data-act="add"]', '[data-act^="add-"]', '.dossier-actions', '.share-btn', '[data-act="photo"]', '[data-act="promise"]',
   '[data-act="kept"]', '[data-act="broken"]', '.icon-btn[data-act="edit"]', '[data-act="notes"]', '[data-act="alias-add"]', '[data-act="alias-del"]',
-  '.check-btn[data-act="inc"]', '[data-act="recv"]', '[data-act="pur-amt"]', '[data-act="purchase-amount"]', '[data-act="saved"]', '[data-act="unreceive"]',
+  '.check-btn[data-act="inc"]', '[data-act="recv"]', '[data-act="pur-amt"]', '[data-act="purchase-amount"]', '[data-act="saved"]', '[data-act="unreceive"]', '[data-act="got"]', '[data-act="sav-inc"]',
   '[data-act="g-up"]', '[data-act="g-down"]', '[data-act="g-edit"]', '[data-act="c-up"]', '[data-act="c-down"]', '[data-act="c-edit"]',
   '[data-act="place-edit"]', '[data-act="place-merge"]', '[data-act="borrow"]', '[data-act="repay-mine"]', '[data-act="lent"]', '[data-act="repaid"]',
   '[data-act="remind"]', '[data-act="share"]', '[data-act="quick"]', '[data-act="gp-edit"]', '[data-act="toggle-done"]'].join(", ");
