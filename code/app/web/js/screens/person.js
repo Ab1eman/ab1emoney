@@ -2,11 +2,11 @@
 // надёжность 0–100 с пояснением; история займов и возвратов с остатком; прочие операции;
 // кнопки «Дал», «Вернул», «Напомнить» (3 тона; готовит текст, копирует или «Поделиться» — сам ничего не отправляет).
 import { html, raw, render, ico, amt, avatar, row, badge, seg, on, $, empty, skeletonHero, skeletonRows, toast, openSheet, chip, toggle, confirmSheet, promptSheet, catIco } from "../ui.js";
-import { money, fmtNum, fmtDate, fmtWindow, days, shortName, parseAmount, toInput, todayStr, daysBetween, uuid } from "../format.js";
+import { money, fmtNum, fmtDate, fmtWindow, days, shortName, parseAmount, toInput, todayStr, daysBetween, uuid, plural } from "../format.js";
 import { shareSheet } from "./sharelink.js";
 import { personGroups } from "../quickparse.js";
-import { S, hasFeature, applyDossier, onChange, entityPatch, entityCreate, newEntities, applyEntity, allPeople } from "../store.js";
-import { apiGet, apiSend, apiUpload, apiDirect, isMock, invalidate } from "../api.js";
+import { S, hasFeature, applyDossier, onChange, entityPatch, entityCreate, newEntities, applyEntity, allPeople, loadMeta } from "../store.js";
+import { apiGet, apiSend, apiUpload, apiDirect, isMock, invalidate, queueItems } from "../api.js";
 import { topbar, opRow, opSheet } from "./common.js";
 import { REL, debtSheet, promiseText } from "./people.js";
 import { stepLine, gauge } from "../charts.js";
@@ -221,6 +221,7 @@ export async function mount(el, params, ctx) {
         <div class="form-2"><label class="field"><span class="field-label">Телефон</span><input class="input" name="phone" inputmode="tel" value="${p.phone || ""}"></label>
         <label class="field"><span class="field-label">Telegram</span><input class="input" name="telegram" value="${p.telegram || ""}" placeholder="@ник"></label></div>
         <button class="btn btn-primary btn-lg btn-block" data-ok>Сохранить</button>
+        ${p.id > 0 ? html`<button class="btn btn-soft btn-block" data-merge>${ico("users", { size: 18 })} Объединить с другим человеком</button>` : ""}
         <button class="btn btn-danger-soft btn-block" data-arch>${ico("archive", { size: 18 })} В архив</button>
         <button class="btn btn-ghost btn-block" data-forgive ${p.owed_to_me > 0 ? "" : raw("disabled")}>${ico("sparkle", { size: 18 })} Простить / списать часть долга</button>`,
     });
@@ -236,6 +237,60 @@ export async function mount(el, params, ctx) {
       s.close(); ctx.go("#/people");
     };
     s.body.querySelector("[data-forgive]").onclick = () => { s.close(); debtSheet({ kind: "forgiven", person: p }); };
+    const mb = s.body.querySelector("[data-merge]");
+    if (mb) mb.onclick = async () => {
+      // проверки — до закрытия листа: новый лист открывается сразу, иначе «назад» от закрытия его же и закроет
+      if (isMock()) { toast("На моках недоступно — нужно ядро", { kind: "err" }); return; }
+      if ((await queueItems()).length) { toast("Сначала дождись отправки записей — потом объединяй", { kind: "err", timeout: 4000 }); return; }
+      s.close(); mergeSheet(p);
+    };
+  }
+
+  // Объединение (2026-12-08): дубль одного человека (из выписки и заведённый руками) → один.
+  // Всё второго (займы, операции, обещания, написания, ссылки) переходит к этому, второй исчезает.
+  // Только онлайн: в очереди могут лежать записи со ссылкой на второго.
+  function mergeSheet(p) {
+    const st = { q: "", other: null, preview: null, name: p.display_name, busy: false };
+    const others = () => allPeople().filter(x => x.id > 0 && x.id !== p.id);
+    const s = openSheet({ title: "Объединить", body: () => v() });
+    function v() {
+      if (!st.other) {
+        const q = st.q.toLowerCase();
+        const list = others().filter(x => !q || x.display_name.toLowerCase().includes(q) || (x.full_name || "").toLowerCase().includes(q));
+        return html`<p class="sheet-text">С кем объединить ${p.display_name}? Всё второго перейдёт сюда, а сам он пропадёт из списка.</p>
+          <div class="search">${ico("search", { size: 18 })}<input class="input" data-mq placeholder="Найти человека" value="${st.q}" autocomplete="off"></div>
+          <div class="card list" style="margin-top:10px">${list.length ? list.slice(0, 40).map(x => row({ lead: avatar(x.display_name, x.photo_url, { size: 36 }), title: x.display_name,
+            sub: x.owed_to_me > 0 ? `должен ${money(x.owed_to_me)}` : x.i_owe > 0 ? `ты должен ${money(x.i_owe)}` : (x.full_name && x.full_name !== x.display_name ? x.full_name : ""), act: "m-pick", attrs: `data-id="${x.id}"` }))
+            : html`<div class="row-sub" style="padding:12px">Никого не нашёл</div>`}</div>`;
+      }
+      const o = st.other, c = st.preview;
+      const parts = c ? [[c.operations, "операция", "операции", "операций"], [c.debt_events, "запись долга", "записи долга", "записей долга"], [c.promises, "обещание", "обещания", "обещаний"], [c.aliases, "написание", "написания", "написаний"], [c.share_links, "ссылка", "ссылки", "ссылок"], [c.rules, "правило импорта", "правила импорта", "правил импорта"], [c.planned_purchases, "план", "плана", "планов"], [c.templates, "шаблон", "шаблона", "шаблонов"]].filter(([n]) => n > 0) : [];
+      return html`<p class="sheet-text"><b>${o.display_name}</b> → <b>${p.display_name}</b></p>
+        <div class="card"><div class="row-sub">Перейдёт:</div><div>${c ? (parts.length ? parts.map(([n, ...f]) => `${n} ${plural(n, ...f)}`).join(" · ") : "записей нет — только карточка") : "считаю…"}</div>
+          <div class="row-sub" style="margin-top:6px">Телефон, полное имя и фото возьмутся у второго, если здесь пусто; заметки склеятся; оба имени останутся написаниями для импорта.</div></div>
+        <div class="field"><span class="field-label">Имя после объединения</span><div class="chips wrap">${[...new Set([p.display_name, o.display_name])].map(n => chip(n, { on: st.name === n, act: "m-name", val: n }))}</div></div>
+        <div class="btn-row"><button class="btn btn-ghost btn-lg" data-act="m-back">Назад</button><button class="btn btn-primary btn-lg" data-act="m-ok" ${st.busy || !c ? raw("disabled") : ""}>Объединить</button></div>`;
+    }
+    on(s.body, "input", "[data-mq]", i => { st.q = i.value.trim(); s.render(v()); const n = s.body.querySelector("[data-mq]"); n.focus(); n.setSelectionRange(n.value.length, n.value.length); });
+    on(s.body, "click", "[data-act]", async b => {
+      const a = b.dataset.act;
+      if (a === "m-pick") {
+        st.other = others().find(x => String(x.id) === b.dataset.id); st.preview = null; s.render(v());
+        try { st.preview = await apiGet(`people/${p.id}/merge`, { from_id: st.other.id }, { fresh: true }); }
+        catch (e) { toast(e.message, { kind: "err" }); st.other = null; }
+        s.render(v());
+      }
+      if (a === "m-name") { st.name = b.dataset.val; s.render(v()); }
+      if (a === "m-back") { st.other = null; s.render(v()); }
+      if (a === "m-ok") {
+        st.busy = true; s.render(v());
+        try {
+          await apiDirect("POST", `people/${p.id}/merge`, { from_id: st.other.id, display_name: st.name });
+          invalidate(); await loadMeta({ fresh: true });
+          tg.haptic("success"); toast(`Объединил: теперь это ${st.name}`); s.close(); load();
+        } catch (e) { st.busy = false; s.render(v()); toast(e.status === 0 ? "Нет связи — не объединил" : e.message, { kind: "err" }); }
+      }
+    });
   }
 
   function promiseSheet(p, pr) {

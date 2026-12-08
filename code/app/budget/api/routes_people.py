@@ -38,6 +38,17 @@ def patch_person(request: Request, person_id: int, body: S.PersonPatch):
                      model=S.PersonOut, body=body)
 
 
+@router.get("/people/{person_id}/merge", dependencies=[policy("write")])
+def merge_preview(request: Request, person_id: int, from_id: int):
+    return api.respond(S.PersonMergePreview, api.read(request, lambda c: people.merge_preview(c, person_id, from_id)))
+
+
+@router.post("/people/{person_id}/merge", dependencies=[policy("write")])
+def merge_person(request: Request, person_id: int, body: S.PersonMergeIn):
+    return api.write(request, lambda c, a: people.merge(c, person_id, body.from_id, body.display_name, a),
+                     model=S.PersonOut, body=body)
+
+
 @router.put("/people/{person_id}/photo", dependencies=[policy("owner")])
 def put_photo(request: Request, person_id: int, file: UploadFile = File(...)):
     content = file.file.read(people.MAX_PHOTO_BYTES + 1)   # больше предела не читаем

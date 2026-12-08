@@ -770,6 +770,23 @@ class PersonPatch(In):
     is_archived: bool | None = None
 
 
+class PersonMergeIn(In):
+    """Объединить: всё от from_id переходит к человеку из пути, from_id удаляется."""
+    from_id: int
+    display_name: str | None = None      # имя после объединения; пусто — остаётся имя того, к кому сливаем
+
+
+class PersonMergePreview(Out):
+    operations: int
+    debt_events: int
+    promises: int
+    planned_purchases: int
+    templates: int
+    share_links: int
+    aliases: int
+    rules: int
+
+
 class DebtStats(Out):
     lent_total: Money
     repaid_total: Money

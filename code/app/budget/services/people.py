@@ -225,6 +225,98 @@ def rename_in_operations(conn: sqlite3.Connection, person_id: int, old: str, new
                         (new, timeutil.now_ts(), old, person_id, person_id)).rowcount
 
 
+# ------------------------------------------------------------------ объединение
+# Таблицы, где person_id — ссылка на человека: при объединении все строки второго переходят к первому.
+MERGE_TABLES = ("operations", "debt_events", "promises", "planned_purchases", "templates", "share_links")
+
+
+def merge_preview(conn: sqlite3.Connection, keep_id: int, from_id: int) -> dict:
+    """Что переедет от from_id к keep_id (для экрана подтверждения)."""
+    _merge_pair(conn, keep_id, from_id)
+    counts = {t: common.scalar(conn, f"SELECT COUNT(*) FROM {t} WHERE person_id=?"  # noqa: S608
+                               + (" AND deleted_at IS NULL" if t in ("operations", "debt_events") else ""),
+                               (from_id,)) for t in MERGE_TABLES}
+    counts["aliases"] = common.scalar(conn, "SELECT COUNT(*) FROM person_aliases WHERE person_id=?", (from_id,))
+    counts["rules"] = common.scalar(conn, "SELECT COUNT(*) FROM rules WHERE set_person_id=?", (from_id,))
+    return counts
+
+
+def _merge_pair(conn: sqlite3.Connection, keep_id: int, from_id: int) -> tuple[dict, dict]:
+    if keep_id == from_id:
+        raise common.invalid({"from_id": "это тот же человек"})
+    return get(conn, keep_id), get(conn, from_id)
+
+
+def merge(conn: sqlite3.Connection, keep_id: int, from_id: int, display_name: str | None, actor: str) -> dict:
+    """Объединить двух людей: всё от from_id переходит к keep_id, from_id удаляется.
+
+    Займы, операции, обещания, планы, шаблоны, ссылки должнику, правила импорта и написания в выписках
+    переезжают; пустые поля карточки (полное имя, телефон, Telegram, фото) берутся у второго, заметки
+    склеиваются. Имя второго остаётся написанием — импорт узнаёт его и дальше. Карточка второго целиком
+    лежит в audit_log (action 'delete', merged_into), откат — по этой записи.
+    """
+    keep, other = _merge_pair(conn, keep_id, from_id)
+    now = timeutil.now_ts()
+    moved = merge_preview(conn, keep_id, from_id)
+    old_name = keep["display_name"]
+    name = (display_name or "").strip() or old_name
+    # операции второго с его именем в названии получают имя объединённого (как при переименовании, T1-3)
+    rename_in_operations(conn, from_id, other["display_name"], name)
+    for t in MERGE_TABLES:
+        have = {r["name"] for r in conn.execute(f"PRAGMA table_info({t})")}
+        sets, args = ["person_id=?"], [keep_id]
+        if "updated_at" in have:
+            sets.append("updated_at=?")
+            args.append(now)
+        if "version" in have:
+            sets.append("version=version+1")
+        conn.execute(f"UPDATE {t} SET {', '.join(sets)} WHERE person_id=?", (*args, from_id))  # noqa: S608
+    conn.execute("UPDATE rules SET set_person_id=? WHERE set_person_id=?", (keep_id, from_id))
+    # написания: дубли (то же написание у обоих) отпадают, остальные переезжают
+    conn.execute("UPDATE OR IGNORE person_aliases SET person_id=? WHERE person_id=?", (keep_id, from_id))
+    conn.execute("DELETE FROM person_aliases WHERE person_id=?", (from_id,))
+    for alias in {other["display_name"], other["full_name"] or "", old_name if name != old_name else ""}:
+        if alias.strip() and norm(alias) and not is_anonymous(conn, alias) and not alias_owner(conn, alias, keep_id):
+            add_alias_row(conn, keep_id, alias, "manual", "после объединения")
+    # связь «группа про одного человека»
+    raw = common.scalar(conn, "SELECT value FROM settings WHERE key='group_people'")
+    if raw:
+        links = json.loads(raw)
+        if from_id in links.values():
+            links = {k: keep_id if v == from_id else v for k, v in links.items()}
+            conn.execute("UPDATE settings SET value=?, updated_at=? WHERE key='group_people'",
+                         (json.dumps(links), now))
+    # черновики бота, ещё ждущие ответа
+    for d in common.rows(conn, "SELECT id, parsed FROM bot_drafts WHERE status='pending'"):
+        parsed = json.loads(d["parsed"])
+        cand = parsed.get("person_candidates") or []
+        if parsed.get("person_id") == from_id or from_id in cand:
+            if parsed.get("person_id") == from_id:
+                parsed["person_id"] = keep_id
+            parsed["person_candidates"] = list(dict.fromkeys(keep_id if c == from_id else c for c in cand))
+            conn.execute("UPDATE bot_drafts SET parsed=?, updated_at=? WHERE id=?",
+                         (json.dumps(parsed, ensure_ascii=False), now, d["id"]))
+    # карточка: пустое берётся у второго, заметки склеиваются
+    changes: dict = {}
+    for f in ("full_name", "phone", "telegram", "photo_path"):
+        if not keep[f] and other[f]:
+            changes[f] = other[f]
+    if other["notes"] and other["notes"] != keep["notes"]:
+        changes["notes"] = f"{keep['notes']}\n{other['notes']}" if keep["notes"] else other["notes"]
+    if name != old_name:
+        changes["display_name"] = name
+        rename_in_operations(conn, keep_id, old_name, name)
+    if keep["is_archived"] and not other["is_archived"]:
+        changes["is_archived"] = 0
+    common.update(conn, "people", keep_id, changes, bump_version=True, touch=True)
+    conn.execute("DELETE FROM people WHERE id=?", (from_id,))
+    common.audit(conn, actor, "people", keep_id, "update", {**common.diff_of(keep, changes),
+                                                           "merged_from": [None, from_id]})
+    common.audit(conn, actor, "people", from_id, "delete", {"merged_into": [None, keep_id], "person": [other, None],
+                                                          "moved": [moved, None]})
+    return person_out(conn, get(conn, keep_id))
+
+
 # ------------------------------------------------------------------ фото
 def sniff_image(data: bytes) -> str | None:
     """Тип по содержимому, а не по имени или заголовку."""
