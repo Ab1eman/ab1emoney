@@ -149,12 +149,32 @@ def test_received_income_on_piggy_sits_in_savings_once(client, db):
     assert off["on_hand_a"] == blocks_sum(off)                         # без галочки — в «На руках» его нет
 
 
-def test_received_income_on_bank_out_of_forecast_still_counts(client, db, ids):
+def test_received_income_on_unchecked_account_is_not_counted(client, db, ids):
+    """S5 (2026-12-08): счёт снят с галочки — владелец смотрит без этих денег; пришедший на него доход не возвращается строкой."""
     all_out_of_forecast(db)
     inc = new_income(client, ids.acc["mbank"], amount=3_000_000, currency="KGS")
+    before = fc(client)
     send(client, "POST", f"/incomes/{inc['id']}/receive", {"client_id": str(uuid.uuid4())})
-    line = income_line(fc(client), inc["id"])
-    assert (line["status"], line["to_savings"], line["included"]) == ("received", False, True)
+    after = fc(client)
+    line = income_line(after, inc["id"])
+    assert (line["status"], line["to_savings"], line["included"]) == ("received", False, False)
+    assert line["amount_kgs"] == 3_000_000
+    assert after["on_hand_a"] == before["on_hand_a"] - 3_000_000          # было «ждём» — стало остатком выключенного счёта
+
+
+def test_received_income_lands_in_balance_even_if_expectation_was_off(client, db, ids):
+    """S2/S5: «учитывать в прогнозе» — про ожидание; пришедшие деньги — в остатке своего счёта (если он включён)."""
+    all_out_of_forecast(db)
+    with db.write() as conn:
+        conn.execute("UPDATE accounts SET in_forecast=1 WHERE id=?", (ids.acc["mbank"],))
+    inc = new_income(client, ids.acc["mbank"], amount=3_000_000, currency="KGS")
+    inc = send(client, "PATCH", f"/incomes/{inc['id']}", {"version": inc["version"], "include_in_forecast": False})
+    before = fc(client)
+    assert income_line(before, inc["id"])["included"] is False
+    send(client, "POST", f"/incomes/{inc['id']}/receive", {"client_id": str(uuid.uuid4())})
+    after = fc(client)
+    assert income_line(after, inc["id"])["included"] is False
+    assert after["on_hand_a"] == before["on_hand_a"] + 3_000_000
 
 
 def test_piggy_bank_in_forecast_is_not_added_again(client, db):
@@ -181,16 +201,3 @@ def test_setting_is_strict_bool(client):
     for bad in ("yes", 1, "true", "false"):
         send(client, "PATCH", "/settings", {"forecast_include_savings": bad}, 422)
     assert get(client, "/settings")["forecast_include_savings"] is False
-
-
-def test_received_income_counts_even_if_expectation_was_off(client, db, ids):
-    """S2: «учитывать в прогнозе» — про ожидание; пришедшие на банк деньги уже есть и входят в (а)."""
-    all_out_of_forecast(db)
-    inc = new_income(client, ids.acc["mbank"], amount=3_000_000, currency="KGS")
-    inc = send(client, "PATCH", f"/incomes/{inc['id']}", {"version": inc["version"], "include_in_forecast": False})
-    before = fc(client)
-    assert income_line(before, inc["id"])["included"] is False
-    send(client, "POST", f"/incomes/{inc['id']}/receive", {"client_id": str(uuid.uuid4())})
-    after = fc(client)
-    assert income_line(after, inc["id"])["included"] is True
-    assert after["on_hand_a"] == before["on_hand_a"] + 3_000_000

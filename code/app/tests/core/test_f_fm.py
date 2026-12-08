@@ -501,9 +501,6 @@ def _income_case(client, ids, title="Подработка"):
 
 
 def test_expected_income_gets_linked_to_income_recorded_by_hand(client, ids, db):
-    for a in get(client, "/accounts")["items"]:          # как у владельца: остатки счетов вне прогноза
-        if a["kind"] != "credit_card" and a["in_forecast"]:
-            send(client, "PATCH", f"/accounts/{a['id']}", {"version": a["version"], "in_forecast": False})
     income, hand = _income_case(client, ids)
     with db.read() as conn:
         e = dict(conn.execute("SELECT * FROM expected_incomes WHERE id=?", (income["id"],)).fetchone())
@@ -514,8 +511,11 @@ def test_expected_income_gets_linked_to_income_recorded_by_hand(client, ids, db)
     after = get(client, "/forecast")
     got = next(i for i in get(client, "/incomes?month=2026-12")["items"] if i["id"] == income["id"])
     assert (got["status"], got["operation_id"]) == ("received", hand["id"])
-    keys = ("on_hand_a", "on_hand_b", "spendable", "after_regular", "saved")
-    assert {k: after[k] for k in keys} == {k: before[k] for k in keys}       # «можно тратить» не сдвинулось
+    # S5: деньги уже в остатке счёта; до привязки ожидание считалось ещё раз (о том и предупреждение) — теперь один раз
+    line = next(i for i in before["incomes"]["items"] if i["ref"]["id"] == income["id"])
+    assert line["included"] is True
+    assert after["on_hand_a"] == before["on_hand_a"] - line["amount_kgs"]
+    assert after["saved"] == before["saved"]
     assert "income_maybe_received" in [w["code"] for w in before["warnings"]]
     assert "income_maybe_received" not in [w["code"] for w in after["warnings"]]
     total = get(client, "/operations?month=2026-12&limit=500")["total"]

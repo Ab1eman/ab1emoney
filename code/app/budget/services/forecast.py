@@ -60,9 +60,8 @@ def _block(items: list[dict]) -> dict:
 
 
 def _received_outside(conn: sqlite3.Connection, e: dict) -> dict | None:
-    """T5-R1: операция «пришло» этого ожидания, если она легла на счёт, чей остаток в (а) не входит
-    (выключен из прогноза или в архиве; кредитка входит через долг). Тогда отметка «пришло» не убирает
-    деньги из «На руках»: было ожидание — стал полученный доход той же строкой, ровно один раз."""
+    """Операция «пришло» этого ожидания на счёте вне (а) (выключен или в архиве; кредитка — через долг) —
+    только чтобы показать фактическую сумму строки. В (а) она не входит (S5, 2026-12-08)."""
     if not e["operation_id"]:
         return None
     return common.row(conn, "SELECT o.amount, o.currency FROM operations o JOIN accounts a ON a.id=o.account_id "
@@ -164,13 +163,14 @@ def forecast(conn: sqlite3.Connection, month: str | None = None) -> dict:
         waiting = e["status"] == "expected"
         amount_kgs, included = plan.income_out(conn, e)["amount_kgs"], waiting and bool(e["include_in_forecast"])
         to_sav = _to_savings(conn, e)
-        got = _received_outside(conn, e) if e["status"] == "received" else None   # S2: пришло — деньги есть, флаг «учитывать» — про ожидание
-        if to_sav:       # S2: на копилку — это «Отложено»: пришло → уже в её остатке; ждём → в (а) только с галочкой
-            if got:
-                amount_kgs = kgs(got["amount"], got["currency"])
+        # S5 (2026-12-08): пришедший доход — это уже остаток своего счёта. Счёт включён — он в «Остатках»; выключен
+        # владельцем — значит, без этих денег (снял галочку со счёта — пришедший на него доход не возвращается строкой).
+        # Строка остаётся для истории с фактической суммой, в (а) не входит. Было T5-R1: считать её, если счёт выключен.
+        got = _received_outside(conn, e) if e["status"] == "received" else None
+        if got:
+            amount_kgs = kgs(got["amount"], got["currency"])
+        if to_sav:       # S2: на копилку — это «Отложено»: ждём → в (а) только с галочкой
             included = included and savings_block["included"]
-        elif got:        # T5-R1: пришло на счёт вне (а) — деньги в прогноз идут этой строкой, не остатком
-            amount_kgs, included = kgs(got["amount"], got["currency"]), True
         income_items.append(_line(e["title"], e["amount"], e["currency"], amount_kgs, e["window_from"], e["status"],
                                   included, "expected_income", e["id"], to_sav))
 
