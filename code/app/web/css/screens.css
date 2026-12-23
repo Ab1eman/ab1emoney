@@ -816,3 +816,8 @@ body[data-route="setup"] .tabbar { display: none; }
 /* «Возврат долга по ссылке» (§4.28) */
 .pay-sheet { display: flex; flex-direction: column; gap: 12px; }
 .pay-sheet > * { margin: 0; }
+
+/* «На руках»: сколько будет, если вернут все долги */
+.hero-debts { opacity: 1; }
+.fc-all { border-top: 1px solid var(--line); }
+.fc-item.debtor.off .row-title, .fc-item.debtor.off .amt, .fc-item.debtor.off .amt * { text-decoration: none; } /* не отмечен — ещё не закрыт */

@@ -65,7 +65,7 @@ export async function mount(el, params, ctx) {
         side: amt(pl.amount, { cur: pl.currency }), act: "plan", attrs: `data-id="${pl.id}"`,
       }))}</div>` : html`<div class="card"><p class="field-hint" style="margin:0">Зарплата, выплаты каждый месяц — добавь, и ожидание будет появляться само.</p></div>`}
       ${gp ? html`<div class="sec-title"><span>Бюджет по группам · ${fmtMonth(month).split(" ")[0].toLowerCase()}</span></div>${groupPlanCard(gp, { title: "План против факта" })}` : ""}
-      <div class="sec-title"><span>Покупки</span><button class="link-btn" data-act="add-pur">+ добавить</button></div>
+      <div class="sec-title"><span>Планируемые покупки</span><button class="link-btn" data-act="add-pur">+ добавить</button></div>
       ${pur.length ? html`<div class="card list">${pur.map(p => row({
         lead: catIco(S.cat.get(p.category_id)?.code || "shop.other", S.catGroup.get(p.category_id)?.code || "shop", { size: 40 }), title: p.title,
         sub: html`${p.target_month ? fmtMonth(p.target_month) : "когда-нибудь"}${p.person_id ? ` · ${S.people.get(p.person_id)?.display_name || ""}` : ""} · ${({ planned: "в плане", bought: "куплено", dropped: "передумал" })[p.status]}${p.include_in_forecast && p.status === "planned" ? " · в прогнозе" : ""}`,

@@ -196,6 +196,7 @@ window.addEventListener("offline", () => { online = false; emit(); });
 
 // ------------------------------------------------------------------ GET
 const mem = new Map();
+let cacheGen = 0; // растёт при каждом сбросе: ответ, запрошенный до сброса, мог не застать правку — в кэш его не кладём
 /** @returns {Promise<any>} ответ JSON или бросает ApiError */
 export async function apiGet(path, query = {}, { fresh = false, ttl = 60000 } = {}) {
   const q = toQs(query);
@@ -203,10 +204,11 @@ export async function apiGet(path, query = {}, { fresh = false, ttl = 60000 } = 
   const k = bk(url);                       // ключ кэша — с бюджетом (§3.6)
   const m = mem.get(k);
   if (!fresh && m && Date.now() - m.t < ttl) return m.data;
+  const gen = cacheGen;
   try {
     const r = isMock() ? { data: await mockGet(path, q), noCache: false } : await net("GET", `api/v1/${url}`);
     const data = r.data;
-    mem.set(k, { t: Date.now(), data });
+    if (gen === cacheGen) mem.set(k, { t: Date.now(), data });
     if (!r.noCache) idb("cache", "readwrite", s => s.put({ k: (isMock() ? "mock:" : "") + k, data, t: Date.now() })).catch(() => {});
     if (!isMock()) setOnline(true);
     lastServeStale = false;
@@ -220,6 +222,7 @@ export async function apiGet(path, query = {}, { fresh = false, ttl = 60000 } = 
   }
 }
 export function invalidate(...prefixes) {
+  cacheGen++;
   for (const k of [...mem.keys()]) if (!prefixes.length || prefixes.some(p => k.startsWith(bk(p)) || k.startsWith(p))) mem.delete(k);
 }
 

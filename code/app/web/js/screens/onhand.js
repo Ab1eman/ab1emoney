@@ -17,10 +17,10 @@ const BAL_OFF_CODES = new Set(["balances_all_off", "balances_off", "accounts_all
 const BLOCKS = [
   { k: "balances", title: "Остатки", sign: 1, sub: "без кредитки; счета в $ — в сомах по курсу", ico: "wallet" },
   { k: "incomes", title: "Ждём доходы", sign: 1, sub: "зарплаты и выплаты месяца", ico: "arrowDown" },
-  { k: "returns", title: "Вернут долги", sign: 1, sub: "по обещаниям", ico: "handCoins" },
+  { k: "returns", title: "Вернут долги", sign: 1, sub: "отметь, кого ждёшь", ico: "handCoins" },
   { k: "obligations", title: "Обязательные", sign: -1, sub: "ещё не оплаченные", ico: "calendar" },
   { k: "credit_payoff", title: "Кредитка", sign: -1, sub: "гасится сразу целиком", ico: "card" },
-  { k: "purchases", title: "Покупки", sign: -1, sub: "этого месяца", ico: "shop" },
+  { k: "purchases", title: "Планируемые покупки", sign: -1, sub: "крупное, ещё не куплено", ico: "shop" },
 ];
 
 export async function mount(el, params, ctx) {
@@ -33,10 +33,11 @@ export async function mount(el, params, ctx) {
     const my = ++seq;
     if (!silent) { fc = null; err = null; draw(); }
     try {
-      const [f, inc, pr, pu, rt, ob] = await Promise.all([
+      const [f, inc, pr, pu, rt, ob, pe] = await Promise.all([
         apiGet("forecast", { month }), apiGet("incomes", { month }).catch(() => ({ items: [] })),
         apiGet("promises", { status: "open" }).catch(() => ({ items: [] })), apiGet("purchases").catch(() => ({ items: [] })),
         apiGet("rates", { date: todayStr() }).catch(() => null), apiGet("obligations").catch(() => ({ items: [] })),
+        apiGet("people", { include_archived: true }).catch(() => ({ items: [] })),
       ]);
       if (my !== seq) return; // пришёл ответ на старый запрос — более свежий уже в пути
       fc = f; vers = { rates: rt };
@@ -44,12 +45,13 @@ export async function mount(el, params, ctx) {
       inc.items.forEach(x => (vers["expected_income:" + x.id] = x));
       pr.items.forEach(x => (vers["promise:" + x.id] = x));
       pu.items.forEach(x => (vers["purchase:" + x.id] = x));
+      pe.items.forEach(x => (vers["person:" + x.id] = x));
       S.meta.accounts.forEach(a => (vers["account:" + a.id] = a));
     } catch (e) { if (my !== seq) return; if (silent && fc) return; err = e; }
     draw();
   }
 
-  const field = { expected_income: "include_in_forecast", promise: "include_in_forecast", purchase: "include_in_forecast", obligation: "include_in_forecast", account: "in_forecast" };
+  const field = { expected_income: "include_in_forecast", promise: "include_in_forecast", purchase: "include_in_forecast", obligation: "include_in_forecast", account: "in_forecast", person: "in_forecast" };
   const gone = it => entityValue(it.ref.entity, it.ref.id, "_deleted", false);
   // S3: у кредитки две строки — «погасить» (долг, всегда в расчёте) и «свои деньги» (остаток, флаг счёта) — разные ключи
   const keyOf = it => (fc.credit_payoff?.items || []).includes(it) ? `credit:${it.ref.id}` : `${it.ref.entity}:${it.ref.id}`;
@@ -83,11 +85,14 @@ export async function mount(el, params, ctx) {
     const sv = entityValue("month_plan", month, "saved_amount", undefined);
     const saved = sv === undefined ? fc.saved : sv === null ? savedDefault() : sv;
     const remaining = fc.avg_spend.remaining;
+    // сколько ещё прибавится, если вернут все, кого сейчас не считаем
+    const owedAll = (fc.returns?.items || []).filter(it => !gone(it)).reduce((s, it) => s + amountOf(it), 0);
+    const notCounted = owedAll - tot.returns;
     const b = a - remaining;
     const dl = Math.max(1, fc.days_left);
     const goals = fc.goals || 0;              // цели «в прогнозе»: отложить в этом месяце (волна 6), ядро вычитает так же
     const spendable = a - saved - goals, after = b - saved - goals;
-    return { tot, a, b, saved, goals, spendable, spd: Math.floor(spendable / dl), after, apd: Math.floor(after / dl), savOn, savAdd };
+    return { tot, a, b, owedAll, notCounted, saved, goals, spendable, spd: Math.floor(spendable / dl), after, apd: Math.floor(after / dl), savOn, savAdd };
   }
   /** S1: включена ли галочка (оптимистично — до ответа сервера); прошедший месяц — никогда. */
   function savingsOn() {
@@ -128,6 +133,7 @@ export async function mount(el, params, ctx) {
           <button class="hero-pill" data-act="rate">${rateTxt} · ${rate.source === "manual" ? "ручной" : rate.source === "nbkr" ? "НБКР" : "авто"}</button></div>
         <div class="amt big ${fmtNum(Math.round(big / 100) * 100, { decimals: 0 }).length > 9 ? "long" : ""}" data-big data-tween data-val="${Math.round(big / 100) * 100}">${fmtNum(Math.round(big / 100) * 100, { decimals: 0 })}<small>&nbsp;сом</small></div>
         <div class="hero-sub">${st.variant === "a" ? (c.savOn ? "деньги месяца и отложенное, минус обязательные и кредитка" : fc.savings ? "деньги месяца без отложенного, минус обязательные и кредитка" : "все деньги месяца минус обязательные и кредитка") : `и это после обычных трат ≈ ${money(fc.avg_spend.per_day, { round: true })} в день`}</div>
+        ${c.notCounted > 0 ? html`<div class="hero-note hero-debts">Если вернут все долги: <b>${money(big + c.notCounted, { round: true })}</b> (ещё ${money(c.notCounted, { sign: true, round: true })})</div>` : ""}
         ${balancesNote() ? html`<div class="hero-note">${balancesNote()}</div>` : ""}
         <div class="hero-variants">
           <button class="hero-cell ${st.variant === "a" ? "sel" : ""}" data-act="variant" data-v="a"><div class="k">(а) все деньги</div><div class="v" data-tween data-val="${c.a}">${fmtNum(c.a, { decimals: 0 })} <small>сом</small></div></button>
@@ -172,7 +178,7 @@ export async function mount(el, params, ctx) {
   function block(b, c) {
     const items = (fc[b.k]?.items || []).filter(it => !gone(it));
     const addable = { incomes: "доход", obligations: "платёж", purchases: "покупку" }[b.k];
-    if (!items.length && !addable) return "";
+    if (!items.length && (!addable || b.k === "purchases")) return ""; // покупок нет — нечего и показывать, добавить можно в «Плане»
     const open = st.open.has(b.k);
     return html`<div class="card flush fc-block ${open ? "open" : ""}">
       <div class="fc-head ${wideAmt(c.tot[b.k])}" data-act="toggle" data-k="${b.k}" role="button"><span class="sign-ico ${b.sign > 0 ? "p" : "m"}">${b.sign > 0 ? "+" : "−"}</span>
@@ -184,7 +190,7 @@ export async function mount(el, params, ctx) {
         const [title, ...restT] = it.ref.entity === "promise" ? it.title.split(" — ") : [it.title];
         const sub = [restT.join(" — ") || null, it.date ? (it.status === "expected" || it.status === "open" ? fmtWindowFor(it) : fmtDate(it.date)) : null,
           it.currency === "USD" ? `$${fmtNum(it.amount)}` : null, unknown ? "сумма неизвестна" : null].filter(Boolean).join(" · ");
-        const editable = ["expected_income", "obligation", "purchase"].includes(it.ref.entity) || it.ref.entity === "promise";
+        const editable = ["expected_income", "obligation", "purchase"].includes(it.ref.entity) || ["promise", "person"].includes(it.ref.entity);
         // доход уже пришёл: он в остатках счетов, а не в «ждём» — не пустая галочка (выглядело как «снялась»), а «✓ пришло» и «вернуть»
         // S2: у доходов одна логика — кружок «ждём» → нажал → «пришло» (куда, сколько) → зелёная галочка;
         // нажал галочку → «вернуть в ожидаемые». «Учитывать в прогнозе» — внутри карточки дохода.
@@ -200,11 +206,13 @@ export async function mount(el, params, ctx) {
             <div class="row-main"><div class="row-title">${title}</div>${cap ? html`<div class="row-sub">${cap}</div>` : ""}</div>
             <div class="row-side">${amt(b.sign * amountOf(it), { color: b.sign > 0 && (on || (got && !it.to_savings)) })}</div></div>`;
         }
-        return html`<div class="row fc-item ${on ? "" : "off"}" ${editable ? raw(`data-act="edit" data-key="${it.ref.entity}:${it.ref.id}" role="button"`) : ""}>
+        return html`<div class="row fc-item ${on ? "" : "off"} ${it.ref.entity === "person" ? "debtor" : ""}" ${editable ? raw(`data-act="edit" data-key="${it.ref.entity}:${it.ref.id}" role="button"`) : ""}>
           <div class="row-lead"><button type="button" class="check-btn" data-act="inc" data-key="${keyOf(it)}" aria-pressed="${on ? "true" : "false"}" aria-label="Учитывать в прогнозе"><span class="check ${on ? "on" : ""}">${ico("check", { size: 16, stroke: 3 })}</span></button></div>
           <div class="row-main"><div class="row-title">${title}</div>${sub ? html`<div class="row-sub">${sub}</div>` : ""}</div>
           <div class="row-side">${unknown ? html`<button class="btn btn-sm btn-soft" data-act="purchase-amount" data-id="${it.ref.id}">сумма</button>` : amt(b.sign * amountOf(it), { color: b.sign > 0 })}</div></div>`;
-      })}${addable ? html`<button type="button" class="fc-add-row" data-act="add" data-k="${b.k}">${ico("plus", { size: 18 })} Добавить ${addable}</button>` : ""}</div></div>`;
+      })}${b.k === "returns" ? html`<div class="row no-lead fc-all"><div class="row-main"><div class="row-title">Всего ${money(c.owedAll, { round: true })}</div>
+        <div class="row-sub">${c.notCounted > 0 ? html`сейчас учтено ${money(c.tot.returns, { round: true })}` : "учтены все"}</div></div>
+        <button type="button" class="btn btn-sm btn-soft" data-act="debts-all">${c.notCounted > 0 ? "Отметить всех" : "Снять всех"}</button></div>` : ""}${addable ? html`<button type="button" class="fc-add-row" data-act="add" data-k="${b.k}">${ico("plus", { size: 18 })} Добавить ${addable}</button>` : ""}</div></div>`;
   }
   // Решение 9 (владелец 2026-12-06): остатки счетов выключены из прогноза специально — тихая серая строка, без
   // призыва включить. Текст даёт ядро (FM: fc.balances_note); на старом ядре считаем сами по счетам.
@@ -256,6 +264,13 @@ export async function mount(el, params, ctx) {
     s.body.querySelector("[data-reset]")?.addEventListener("click", () => put(null, `Отложенное = остаток «${savingsAccount()?.name || "копилки"}»`));
   }
 
+  /** Галочка «учитывать»: сразу на экране, сервер — через очередь. */
+  function setIncluded(ent, id, now) {
+    const f = field[ent];
+    const path = { expected_income: "incomes", promise: "promises", purchase: "purchases", obligation: "obligations", account: "accounts", person: "people" }[ent];
+    return entityPatch(ent, id, { [f]: now }, { path: `${path}/${id}`, body: { version: vers[`${ent}:${id}`].version, [f]: now }, label: now ? "учитывать в прогнозе" : "не учитывать в прогнозе" });
+  }
+
   on(el, "click", "[data-act]", async (b, e) => {
     const a = b.dataset.act;
     if (a === "reload") load();
@@ -288,6 +303,7 @@ export async function mount(el, params, ctx) {
       if (ent === "expected_income" && src) return incomeSheet(applyEntity("expected_income", src), done);
       if (ent === "obligation" && src) return obligationSheet(applyEntity("obligation", src), done);
       if (ent === "purchase" && src) return purchaseSheet(applyEntity("purchase", src), done);
+      if (ent === "person") return ctx.go(`#/person/${idS}`);
       if (ent === "promise" && src) return ctx.go(`#/person/${src.person_id}`);
       return;
     }
@@ -297,15 +313,18 @@ export async function mount(el, params, ctx) {
       const item = BLOCKS.flatMap(x => fc[x.k]?.items || []).find(it => keyOf(it) === b.dataset.key);
       const now = !included(item);
       tg.haptic("select");
-      const f = field[ent];
-      const src = vers[b.dataset.key];
-      if (f && src) {
-        const path = { expected_income: `incomes/${id}`, promise: `promises/${id}`, purchase: `purchases/${id}`, obligation: `obligations/${id}`, account: `accounts/${id}` }[ent];
-        await entityPatch(ent, id, { [f]: now }, { path, body: { version: src.version, [f]: now }, label: now ? "учитывать в прогнозе" : "не учитывать в прогнозе" });
-      } else {
+      if (field[ent] && vers[b.dataset.key]) await setIncluded(ent, id, now);
+      else {
         st.local[b.dataset.key] = now; // обязательные и кредитка — только в этом расчёте
         if (!now) toast(ent === "obligation" ? "Не учитываю в этом расчёте. Оплачено — отметь в Плане." : "Не учитываю в этом расчёте", { timeout: 3000 });
       }
+      draw();
+    }
+    if (a === "debts-all") {
+      const items = (fc.returns?.items || []).filter(it => !gone(it) && vers[`${it.ref.entity}:${it.ref.id}`]);
+      const now = items.some(it => !included(it));
+      tg.haptic("select");
+      for (const it of items) if (included(it) !== now) await setIncluded(it.ref.entity, it.ref.id, now);
       draw();
     }
     if (a === "saved") savedSheet();

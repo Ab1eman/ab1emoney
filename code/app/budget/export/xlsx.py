@@ -434,7 +434,8 @@ def _on_hand_sheet(ws, data: Export, reference: dict, debts: dict) -> None:
     dropdown(ws, f"G{income_first}:G{income_end}", '"ждём,пришло"')
     dropdown(ws, f"H{income_first}:H{income_end}", '"да,нет"')
 
-    lines = [(data.promises[line["ref"]["id"]], line) for line in f["returns"]["items"]]
+    lines = [(data.promises[line["ref"]["id"]] if line["ref"]["entity"] == "promise"
+              else {"person_id": line["ref"]["id"], "text": None}, line) for line in f["returns"]["items"]]
     per_person: dict[int, int] = {}
     for promise, _ in lines:
         per_person[promise["person_id"]] = per_person.get(promise["person_id"], 0) + 1
@@ -443,7 +444,7 @@ def _on_hand_sheet(ws, data: Export, reference: dict, debts: dict) -> None:
         pid = promise["person_id"]
         whole = per_person[pid] == 1 and line["amount"] == debts["balances"].get(pid)
         rows.append([data.people[pid], None, None if whole else som(line["amount"]), None,
-                     promise["text"] or "обещал вернуть", "да" if line["included"] else "нет", None])
+                     promise["text"] or ("обещал вернуть" if "id" in promise else None), "да" if line["included"] else "нет", None])
     rows += [[data.people[pid], None, None, None, None, "нет", None]
              for pid in debts["balances"] if pid not in per_person]
     debt_formula = (f"=IFERROR(INDEX({DEBTS_REF}!$K$2:$K${debts['last']},"

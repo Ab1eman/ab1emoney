@@ -743,6 +743,7 @@ class PersonOut(Out):
     photo_url: str | None
     aliases: list[AliasOut]
     is_archived: bool
+    in_forecast: bool = False       # долг человека учитывать в «На руках» (если нет обещания на месяц)
     owed_to_me: Money
     i_owe: Money
     version: int
@@ -768,6 +769,7 @@ class PersonPatch(In):
     telegram: str | None = None
     notes: str | None = None
     is_archived: bool | None = None
+    in_forecast: bool | None = None
 
 
 class PersonMergeIn(In):
@@ -1835,7 +1837,7 @@ class ForecastOut(Out):
     balances_excluded: int = 0       # T4-2: сколько счетов (не кредиток) выключено из прогноза
     balances_note: str | None = None  # T4-2: «Остатки счетов не учитываются» — тихая строка, без призыва включить
     incomes: ForecastBlock           # + ещё не пришедшие доходы месяца
-    returns: ForecastBlock           # + ожидаемые возвраты долгов
+    returns: ForecastBlock           # + возвраты: обещания месяца (ref promise) и остальные должники (ref person)
     obligations: ForecastBlock       # − ещё не оплаченные обязательные платежи
     credit_payoff: ForecastBlock     # − погасить кредитки целиком
     purchases: ForecastBlock         # − планируемые покупки месяца

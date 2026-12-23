@@ -131,7 +131,8 @@ CREATE TABLE people (
     is_archived   INTEGER NOT NULL DEFAULT 0,
     created_at    TEXT NOT NULL,
     updated_at    TEXT NOT NULL,
-    version       INTEGER NOT NULL DEFAULT 1
+    version       INTEGER NOT NULL DEFAULT 1,
+    in_forecast   INTEGER NOT NULL DEFAULT 0   -- 016: учитывать его долг в «На руках»
 );
 
 -- Как человек пишется в выписках и журнале: 'Бакыт Асанов', 'Бакыт А.'.

@@ -193,6 +193,13 @@ def forecast(conn: sqlite3.Connection, month: str | None = None) -> dict:
         title = f"{out['person_name']} — {p['text'] or 'обещал вернуть'}"
         return_items.append(_line(title, amount, "KGS", amount, p["due_from"], "expected",
                                   bool(p["include_in_forecast"]), "promise", p["id"]))
+    if not past:       # все, кто должен, — и без обещания: в (а) только с галочкой владельца на человеке
+        rest = [(left_to_expect.get(p["id"], debts.owed(conn, p["id"])[0]), p)
+                for p in common.rows(conn, "SELECT * FROM people ORDER BY id")]
+        for amount, p in sorted(rest, key=lambda x: -x[0]):
+            if amount >= debts.DUST:
+                return_items.append(_line(p["display_name"], amount, "KGS", amount, None, "expected",
+                                          bool(p["in_forecast"]), "person", p["id"]))
 
     obligation_items = []
     for ob in plan.obligation_rows(conn):

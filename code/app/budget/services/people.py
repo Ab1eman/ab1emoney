@@ -90,7 +90,7 @@ def person_out(conn: sqlite3.Connection, p: dict, bal: tuple[int, int] | None = 
         "id": p["id"], "display_name": p["display_name"], "full_name": p["full_name"], "relation": p["relation"],
         "phone": p["phone"], "telegram": p["telegram"], "notes": p["notes"], "photo_url": photo_url(p),
         "aliases": aliases(conn, p["id"]) if alias_rows is None else alias_rows,
-        "is_archived": bool(p["is_archived"]), "owed_to_me": bal[0], "i_owe": bal[1], "version": p["version"],
+        "is_archived": bool(p["is_archived"]), "in_forecast": bool(p["in_forecast"]), "owed_to_me": bal[0], "i_owe": bal[1], "version": p["version"],
     }
 
 
@@ -195,7 +195,7 @@ def create(conn: sqlite3.Connection, data: dict, actor: str) -> tuple[dict, bool
 def patch(conn: sqlite3.Connection, person_id: int, changes: dict, actor: str) -> dict:
     p = get(conn, person_id)
     version = changes.pop("version")
-    if common.check_version(p, version, lambda: person_out(conn, p), changes):
+    if common.check_version(p, version, lambda: person_out(conn, p), changes, ("in_forecast",)):
         return person_out(conn, p)
     changes = {k: v for k, v in changes.items()
                if v is not None or k in ("full_name", "phone", "telegram", "notes")}
@@ -203,8 +203,9 @@ def patch(conn: sqlite3.Connection, person_id: int, changes: dict, actor: str) -
         raise common.invalid({"display_name": "нужно имя"})
     if "relation" in changes:
         changes["relation"] = str(changes["relation"])
-    if "is_archived" in changes:
-        changes["is_archived"] = int(changes["is_archived"])
+    for key in ("is_archived", "in_forecast"):
+        if key in changes:
+            changes[key] = int(changes[key])
     common.update(conn, "people", person_id, changes, bump_version=True, touch=True)
     common.audit(conn, actor, "people", person_id, "update", common.diff_of(p, changes))
     if changes.get("display_name") and changes["display_name"] != p["display_name"]:

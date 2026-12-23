@@ -782,6 +782,8 @@ balances     = Σ остатков счетов с in_forecast=1 и kind≠credi
 incomes      = Σ expected_incomes месяца M со status='expected' и include_in_forecast=1 (в KGS по курсу)
 returns      = Σ по открытым обещаниям с include_in_forecast=1, срок которых в M или не задан (trigger='soon'/'own_salary'):
                min(promise.amount ?? owed_to_me, owed_to_me)
+               + (2026-12-24, миграция 016) остаток долга каждого, кто должен, сверх обещаний месяца — строка ref person,
+                 в сумме только при people.in_forecast=1 (по умолчанию 0); у прошедших месяцев таких строк нет
 obligations  = Σ обязательных платежей со сроком в M, ещё не оплаченных (obligation_payments), сумма известна
 credit       = Σ credit_used всех кредиток (гасится целиком — ответ владельца №3)
 purchases    = Σ planned_purchases с target_month=M, status='planned', include_in_forecast=1, сумма известна
