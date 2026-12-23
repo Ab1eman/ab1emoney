@@ -205,7 +205,7 @@ def add_expense(conn: sqlite3.Connection, space_id: int, data: dict, actor: str)
         mine, theirs = _split(-op["amount"], personal, data.get("their_share"))
         if not theirs or not mine + personal:
             raise common.invalid({"their_share": "у каждого должна быть доля"})
-        operations.patch(conn, op["id"], {"version": op["version"], "amount": -(mine + personal)}, actor)
+        _set_amount(conn, op["id"], -(mine + personal), actor)
         their_op = _loan(conn, key, op["ts"], op["account_id"], theirs, person_id, op["merchant"], actor)
         my_op = op["id"]
     else:
@@ -255,9 +255,16 @@ def _loan(conn: sqlite3.Connection, key: str, ts: str, account: int | None, amou
 
 
 def _set_amount(conn: sqlite3.Connection, op_id: int, amount: int, actor: str) -> None:
+    """Делим сумму, а не комиссию: банк взял её со всего перевода, поэтому она остаётся прежней (и моей)."""
     op = operations.get_row(conn, op_id)
-    if op["amount"] != amount:
-        operations.patch(conn, op_id, {"version": op["version"], "amount": amount}, actor)
+    if op["amount"] == amount:
+        return
+    fees = common.rows(conn, "SELECT id, amount FROM operations WHERE parent_id=? AND is_fee=1 AND deleted_at IS NULL", (op_id,))
+    operations.patch(conn, op_id, {"version": op["version"], "amount": amount}, actor)
+    for fee in fees:
+        now = operations.get_row(conn, fee["id"])
+        if now["amount"] != fee["amount"]:
+            operations.patch(conn, fee["id"], {"version": now["version"], "amount": fee["amount"]}, actor)
 
 
 def patch_expense(conn: sqlite3.Connection, ident: int, changes: dict, actor: str) -> dict:

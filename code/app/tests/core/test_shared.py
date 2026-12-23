@@ -219,3 +219,20 @@ def test_public_page_shows_only_shared(flat):
 def test_untitled_expense_is_not_named_after_the_neighbour(flat):
     assert flat.add(total=100_000, paid_by="them", kind="utilities")["title"] is None
     assert flat.add(total=100_000)["title"] is None
+
+
+def test_bank_fee_stays_whole_when_a_transfer_becomes_shared(flat):
+    """Банк взял комиссию со всего перевода: доли делят сумму, а комиссия и остаток карты не меняются."""
+    acc = next(a for a in send(flat.c, "GET", "/accounts")["items"] if a["id"] == flat.card)
+    send(flat.c, "PATCH", f"/accounts/{flat.card}", {"version": acc["version"], "transfer_fee_bp": 300})
+    op = send(flat.c, "POST", "/operations", {"client_id": cid(), "ts": TS, "account_id": flat.card, "amount": -80_000,
+                                              "type": "expense", "category_id": flat.cat, "credit_fee": True}, 201)["operation"]
+    fee = lambda: send(flat.c, "GET", f"/operations/{op['fee_operation_id']}")["amount"]
+    before = flat.account(flat.card)
+    assert (fee(), before) == (-2_400, 1_000_000 - 82_400)
+    e = flat.add(kind="utilities", operation_id=op["id"])
+    assert (e["my_share"], e["their_share"], fee(), flat.account(flat.card)) == (40_000, 40_000, -2_400, before)
+    e = send(flat.c, "PATCH", f"/shared/expenses/{e['id']}", {"version": e["version"], "their_share": 10_000})
+    assert (e["my_share"], fee(), flat.account(flat.card)) == (70_000, -2_400, before)
+    send(flat.c, "DELETE", f"/shared/expenses/{e['id']}?keep_mine=true", status=(200, 204))
+    assert (fee(), flat.account(flat.card), flat.balance()) == (-2_400, before, 0)
