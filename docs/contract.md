@@ -516,6 +516,17 @@ Docker и деплой — потом (§1.4).
 - `services.encrypted_backup.make(ctx)` → `<папка бюджета>/exports/budget-<время>.ab1e` или `None` (пароля нет); только `owner`. Внутри — обычная копия (`budget.sqlite`, `manifest.json`, фото; она же появляется в «Резервных копиях»), зашифрованная: `AB1EBAK1` | соль 16 | nonce 12 | AES-256-GCM, ключ scrypt (n=2¹⁵, r=8, p=1); заголовок и соль — associated data.
 - Расшифровать: `python -m budget decrypt-backup <файл.ab1e> [--out файл.zip]` (пароль спросит) → обычный zip, его принимает `python -m budget restore`. Неверный пароль и повреждённый файл не различаются.
 
+### 4.27 Общие траты с соседом — раздел «Квартира» *(2026-12-23, миграция 014)*
+- `shared_spaces` — раздел с одним человеком (второй раздел с тем же — 422); `shared_expenses` — связь двух обычных операций: `my_op_id` (мой расход) и `their_op_id` (доля соседа). Суммы в разделе не дублируются: правка или удаление операции в ленте сразу видны здесь.
+- Платил я: `expense` −(моя доля + `personal`) и `loan_out` −(доля соседа), без комиссии. Платил сосед: `my_debt` +(моя доля) и `expense` −(моя доля) на наличных в один момент — остаток счёта не меняется.
+- `total` в ответе — только общая часть; `personal` — моё в том же чеке. Делится пополам (лишний тыйын мне) или `their_share`. `items` — позиции чека, `shared: false` — личная.
+- Сальдо: у человека с разделом `v_person_debt` сворачивает взаимные долги в одну сумму (`owed_to_me` или `i_owe`, второе — 0); у остальных обе суммы, как раньше.
+- `GET/POST /shared`, `PATCH /shared/{id}`, `GET /shared/{id}?month=` → `SharedDetailOut` (депозит — отдельно, в итоги месяца не входит; переводы между вами — с первого дня раздела).
+- `POST /shared/{id}/expenses` (`SharedExpenseIn`): новая трата (`total`), «В общие» из ленты (`operation_id`) или связать уже разделённое (`their_operation_id` ± `operation_id`, деньги не меняются). `PATCH`/`DELETE /shared/expenses/{id}`; `?keep_mine=true` — убрать из общих, вся сумма снова моя.
+- `POST /shared/{id}/settle` (`SharedSettleIn`): перевод между вами (`my_debt` − или `loan_back` +), без суммы — весь долг. Не расход и не доход.
+- `GET/POST /shared/{id}/shares` (`owner`) — ссылка соседу: та же `share_links` со `space_id`, отзыв `DELETE /shares/{id}`; `/s/<токен>/data` отдаёт `SharedSpacePageOut` (`view: "shared"`): без личных позиций и `personal`, заметок, счетов и категорий; последние 6 месяцев.
+- Признак для клиента — `shared` в `meta.features`.
+
 ### 4.14 Настройки (`settings`)
 | Ключ | По умолчанию | Смысл |
 |---|---|---|

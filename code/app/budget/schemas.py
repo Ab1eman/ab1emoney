@@ -514,7 +514,7 @@ class MetaOut(Out):
     features: list[str] = ["transfer_fee", "credit_fee", "usd", "breakdown", "place", "share", "tg_settings",
                            # волна 6 (§4.20–4.26): клиент показывает кнопки только при этих признаках
                            "goals", "split", "group_plans", "repeat_suggestions", "reminders", "backup_password",
-                           "monthly_report"]
+                           "monthly_report", "shared"]
     category_icons: list[str]        # значки, которые можно дать категории
     # первый запуск: needed — показать мастер «счета → бот → курс»; остальное — что уже сделано
     setup: SetupState = Field(default_factory=lambda: SetupState())
@@ -783,6 +783,7 @@ class PersonMergePreview(Out):
     planned_purchases: int
     templates: int
     share_links: int
+    shared_spaces: int = 0
     aliases: int
     rules: int
 
@@ -1212,6 +1213,161 @@ class GoalPatch(In):
     status: Literal["active", "done", "dropped"] | None = None
     include_in_forecast: bool | None = None
     note: str | None = None
+
+
+# ------------------------------------------------------------------ общие траты с соседом (§4.27)
+SharedKind = Literal["rent", "internet", "utilities", "groceries", "household", "deposit", "other"]
+
+
+class SharedSpaceOut(Out):
+    id: int
+    title: str
+    person_id: int
+    person_name: str
+    balance: Money                   # > 0 — сосед должен мне, < 0 — я ему
+    version: int
+
+
+class SharedSpaceIn(In):
+    client_id: ClientId
+    title: Annotated[str, Field(min_length=1, max_length=40)] = "Квартира"
+    person_id: int
+
+
+class SharedSpacePatch(In):
+    version: int
+    title: Annotated[str, Field(min_length=1, max_length=40)]
+
+
+class SharedItemIn(In):
+    """Позиция чека. shared=False — моё личное: соседу не показывается."""
+    name: Annotated[str, Field(min_length=1, max_length=120)]
+    amount: Annotated[int, Field(ge=0)]
+    shared: bool = True
+
+
+class SharedItemOut(Out):
+    name: str
+    amount: Money
+    shared: bool
+
+
+class SharedExpenseIn(In):
+    """Три способа: новая трата (total), «В общие» из ленты (operation_id) или связать уже разделённое
+    раньше (their_operation_id и, если была моя доля, operation_id)."""
+    client_id: ClientId
+    kind: SharedKind
+    title: Annotated[str, Field(max_length=80)] | None = None
+    paid_by: Literal["me", "them"] = "me"
+    total: Annotated[int, Field(gt=0)] | None = None        # весь чек, с моей личной частью
+    personal: Annotated[int, Field(ge=0)] = 0               # из него только моё
+    their_share: Annotated[int, Field(ge=0)] | None = None  # None — поровну от общей части
+    ts: TSIn | None = None
+    account_id: int | None = None                           # чем платил я; платил сосед — не нужен
+    category_id: int | None = None                          # категория моей доли
+    items: Annotated[list[SharedItemIn], Field(max_length=100)] | None = None
+    note: Annotated[str, Field(max_length=300)] | None = None
+    operation_id: int | None = None
+    their_operation_id: int | None = None
+
+
+class SharedExpensePatch(In):
+    version: int
+    kind: SharedKind | None = None
+    title: Annotated[str, Field(max_length=80)] | None = None
+    total: Annotated[int, Field(gt=0)] | None = None
+    personal: Annotated[int, Field(ge=0)] | None = None
+    their_share: Annotated[int, Field(ge=0)] | None = None
+    items: Annotated[list[SharedItemIn], Field(max_length=100)] | None = None
+    note: Annotated[str, Field(max_length=300)] | None = None
+
+
+class SharedExpenseOut(Out):
+    id: int
+    space_id: int
+    kind: SharedKind
+    title: str | None
+    ts: TS
+    paid_by: Literal["me", "them"]
+    total: Money                     # общая часть = my_share + their_share
+    my_share: Money
+    their_share: Money
+    personal: Money                  # моя личная часть того же чека, в total не входит
+    account_id: int
+    category_id: int | None
+    items: list[SharedItemOut]
+    note: str | None
+    my_operation_id: int | None
+    their_operation_id: int
+    version: int
+
+
+class SharedKindTotal(Out):
+    kind: SharedKind
+    count: int
+    total: Money
+    i_paid: Money
+    they_paid: Money
+
+
+class SharedSettlementOut(Out):
+    date: Date
+    from_me: bool                    # деньги ушли от меня соседу
+    amount: Money
+
+
+class SharedDetailOut(Out):
+    space: SharedSpaceOut
+    month: Month
+    months: list[Month]              # новые сверху
+    by_kind: list[SharedKindTotal]
+    total: Money
+    my_total: Money
+    expenses: list[SharedExpenseOut]
+    settlements: list[SharedSettlementOut]
+    deposits: list[SharedExpenseOut]  # за всё время; в итоги месяца не входят
+
+
+class SharedSettleIn(In):
+    client_id: ClientId
+    amount: Annotated[int, Field(gt=0)] | None = None   # None — весь долг
+    from_me: bool | None = None                         # None — платит тот, кто должен
+    account_id: int | None = None
+    ts: TSIn | None = None
+    credit_fee: bool | None = None
+
+
+class SharedPageItem(Out):
+    name: str
+    amount: Money
+
+
+class SharedPageExpense(Out):
+    date: Date
+    kind: SharedKind
+    title: str | None
+    total: Money
+    paid_by_you: bool
+    your_share: Money
+    items: list[SharedPageItem]
+
+
+class SharedPageMove(Out):
+    date: Date
+    from_you: bool
+    amount: Money
+
+
+class SharedSpacePageOut(Out):
+    """ВСЁ, что видит сосед по ссылке на раздел: без моих личных позиций, заметок, счетов и категорий."""
+    view: Literal["shared"]
+    name: str
+    title: str
+    you_owe: Money                   # > 0 — должен сосед, < 0 — должны соседу
+    as_of: TS
+    expires_at: TS
+    expenses: list[SharedPageExpense]
+    settlements: list[SharedPageMove]
 
 
 class GroupPlanItem(Out):

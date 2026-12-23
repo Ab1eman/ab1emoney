@@ -1,5 +1,6 @@
 // Общие части экранов: шапка, клавиатура суммы, выбор категории / счёта / человека,
 // карточка операции (правка всех полей), новый человек.
+import { apiGet } from "../api.js";
 import { html, raw, render, ico, amt, catIco, avatar, row, chip, toggle, badge, openSheet, toast, confirmSheet, on, esc } from "../ui.js";
 import { money, fmtNum, fmtRate, fmtDate, fmtTime, fmtDay, parseAmount, toInput, todayStr, nowTs, uuid, thisMonth } from "../format.js";
 import { S, hasFeature, accounts, expenseGroups, incomeGroup, incomeGroups, accShort, patchOp, deleteOp, restoreOp, feeFor, allPeople, entityCreate, last } from "../store.js";
@@ -353,6 +354,7 @@ export function opSheet(op, { onChanged } = {}) {
     ${creditToggle(st, op)}
     ${st.type === "expense" ? toggle("one_off", st.one_off, { label: "Разовая трата", sub: "не входит в средние траты" }) : ""}
     ${hasFeature("split") && op.type === "expense" && op.amount < 0 && !op.is_fee && !op.deleted_at && op.id > 0 ? html`<button class="btn btn-soft btn-block" data-split>${ico("users", { size: 18 })} Разделить счёт с людьми</button>` : ""}
+    ${hasFeature("shared") && op.type === "expense" && op.amount < 0 && !op.is_fee && !op.deleted_at && op.id > 0 && (op.currency || "KGS") === "KGS" ? html`<button class="btn btn-soft btn-block" data-shared>${ico("home", { size: 18 })} В общие траты</button>` : ""}
     <div class="btn-row">${op.deleted_at ? html`<button class="btn btn-lg btn-soft" data-restore>${ico("undo", { size: 18 })} Восстановить</button>` : html`<button class="btn btn-lg btn-danger-soft" data-del>${ico("trash", { size: 18 })} Удалить</button>`}
       <button class="btn btn-lg btn-primary" data-save>Сохранить</button></div>`;
   const s = openSheet({ title: op.is_fee ? "Комиссия 3%" : "Операция", body: draw, full: true });
@@ -413,6 +415,14 @@ export function opSheet(op, { onChanged } = {}) {
     tg.haptic("success");
     toast(patch.category_id && op.source === "import" ? "Исправил · запомню на будущее" : "Сохранил");
     s.close(); onChanged?.();
+  });
+  on(s.body, "click", "[data-shared]", async () => {
+    let space = null;
+    try { space = ((await apiGet("shared", {}, { fresh: true })).items || [])[0]; } catch (e) { toast(e.message || "Не загрузилось", { kind: "err" }); return; }
+    if (!space) { toast("Сначала выбери соседа: «Ещё» → «Квартира»", { timeout: 4500 }); return; }
+    const { expenseSheet } = await import("./shared.js");
+    s.close();
+    expenseSheet({ space, op, onDone: () => onChanged?.() });
   });
   on(s.body, "click", "[data-split]", async () => {
     const { splitSheet } = await import("../split.js");

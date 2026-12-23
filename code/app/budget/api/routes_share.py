@@ -154,7 +154,7 @@ async def public(request: Request, rest: str):
     if tail == "data":
         page = await run_in_threadpool(_data, request, token)
         if page is not None:
-            return api.respond(S.SharedPageOut, page)
+            return api.respond(S.SharedSpacePageOut if page.get("view") == "shared" else S.SharedPageOut, page)
     elif not tail:
         if await run_in_threadpool(_valid, request, token):
             path = web / PAGE                   # открытие самой страницы просмотром не считается:

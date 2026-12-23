@@ -115,3 +115,10 @@ body { overflow-wrap: break-word; }
   .sh-table th { font-size: 10.5px; letter-spacing: 0; }
   .sh-table td, .sh-table th { padding-left: 2px; padding-right: 2px; }
 }
+
+/* общие траты с соседом (§4.27) */
+.sh-items { margin-top: 4px; font-size: 13px; }
+.sh-items summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+.sh-items div { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; color: var(--text-2); }
+.sh-items span { overflow-wrap: anywhere; }
+.sh-move td { color: var(--pos); }

@@ -27,7 +27,7 @@ from budget.access.hub import Hub
 from budget.access.policy import check_routes, policy
 from budget.api import (routes_access, routes_accounts, routes_files, routes_imports, routes_operations,
                         routes_people, routes_places, routes_plan, routes_rates, routes_reports, routes_rules,
-                        routes_service, routes_share, routes_telegram)
+                        routes_service, routes_share, routes_shared, routes_telegram)
 from budget.auth import TG_HEADER, Authenticator, Identity
 from budget.bot_supervisor import BotSupervisor
 from budget.config import Config, ConfigError, is_loopback, load_config
@@ -39,7 +39,8 @@ log = logging.getLogger("budget.api")
 # токены в адресах (ссылка должнику, приглашение) в журнал не попадают
 SECRET_IN_PATH = re.compile(r"/(s|join)/[^/]{20,}")
 ROUTERS = (routes_service, routes_access, routes_accounts, routes_operations, routes_people, routes_plan,
-           routes_reports, routes_rates, routes_rules, routes_imports, routes_files, routes_places, routes_telegram)
+           routes_reports, routes_rates, routes_rules, routes_imports, routes_files, routes_places, routes_telegram,
+           routes_shared)
 OPEN_PATHS = ("/health", "/auth/pin")
 UNSAFE_METHODS = ("POST", "PUT", "PATCH", "DELETE")
 MAX_BODY = imports.MAX_FILE_BYTES + 1024 * 1024

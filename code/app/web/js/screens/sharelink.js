@@ -24,23 +24,25 @@ export function shareUrl(s) {
 }
 const when = ts => (ts ? `${fmtDate(ts.slice(0, 10))} ${fmtTime(ts)}` : "");
 
-export async function shareSheet(p) {
+/** o — для ссылки на раздел общих трат (§4.27): base (адрес ссылок), title, intro, noteLabel, subject, text. Без него — должнику. */
+export async function shareSheet(p, o = {}) {
+  const base = o.base || `people/${p.id}`;
   const st = { days: 30, note: "", items: null, err: null, fresh: null, busy: false };
   const name = shortName(p.display_name);
-  const s = openSheet({ title: "Страница для должника", body: html`<div data-sh></div>` });
+  const s = openSheet({ title: o.title || "Страница для должника", body: html`<div data-sh></div>` });
   const host = s.body.querySelector("[data-sh]");
 
   async function load() {
-    try { st.items = unwrap(await apiGet(`people/${p.id}/shares`, {}, { fresh: true })).items || []; st.err = null; }
+    try { st.items = unwrap(await apiGet(`${base}/shares`, {}, { fresh: true })).items || []; st.err = null; }
     catch (e) { st.err = e; }
     draw();
   }
   function draw() {
     render(host, html`
-      <p class="muted" style="margin:0 0 10px">${name} увидит только свой долг, историю займов и возвратов, обещание и надёжность — без кнопок, без других людей и без ваших счетов.</p>
+      <p class="muted" style="margin:0 0 10px">${o.intro || `${name} увидит только свой долг, историю займов и возвратов, обещание и надёжность — без кнопок, без других людей и без ваших счетов.`}</p>
       <div class="field"><span>Срок ссылки</span>
         <div class="seg">${DAYS.map(d => html`<button type="button" class="seg-btn ${st.days === d ? "on" : ""}" data-sh-days="${d}">${d} дней</button>`)}</div></div>
-      <label class="field" style="margin-top:10px"><span>Пометка для себя (должник её не увидит)</span>
+      <label class="field" style="margin-top:10px"><span>${o.noteLabel || "Пометка для себя (должник её не увидит)"}</span>
         <input class="input" data-sh-note maxlength="80" placeholder="например: отправил в WhatsApp" value="${st.note}"></label>
       <button class="btn btn-primary btn-block" data-sh-new ${st.busy ? "disabled" : ""} style="margin-top:10px">${ico("share", { size: 18 })} Создать ссылку</button>
       ${st.fresh ? html`<div class="share-fresh">
@@ -68,10 +70,10 @@ export async function shareSheet(p) {
   }
   async function share(x) {
     const url = shareUrl(x);
-    const text = `${name}, здравствуйте. Выписка по вашей задолженности: сумма, история и сроки.`;
+    const text = o.text || `${name}, здравствуйте. Выписка по вашей задолженности: сумма, история и сроки.`;
     const W = window.Telegram?.WebApp;
     if (tg.active && W?.openTelegramLink) return W.openTelegramLink(`https://t.me/share/url?url=${encodeURIComponent(url)}&text=${encodeURIComponent(text)}`);
-    if (navigator.share) { try { await navigator.share({ title: "Выписка по задолженности", text, url }); } catch {} return; }
+    if (navigator.share) { try { await navigator.share({ title: o.subject || "Выписка по задолженности", text, url }); } catch {} return; }
     copy(x);
   }
   on(host, "input", "[data-sh-note]", i => { st.note = i.value; });
@@ -82,7 +84,7 @@ export async function shareSheet(p) {
     st.busy = true; draw();
     try {
       st.note = host.querySelector("[data-sh-note]")?.value.trim() || "";
-      st.fresh = unwrap(await send("POST", `people/${p.id}/shares`, { days: st.days, ...(st.note ? { note: st.note } : {}) }, "ссылка должнику"));
+      st.fresh = unwrap(await send("POST", `${base}/shares`, { days: st.days, ...(st.note ? { note: st.note } : {}) }, o.title || "ссылка должнику"));
       tg.haptic?.("success");
       await load();
     } catch (e) { toast(e.message || "Не получилось создать ссылку", { kind: "error" }); }
@@ -94,7 +96,7 @@ export async function shareSheet(p) {
     try {
       await send("DELETE", `shares/${x.id}`, null, "отозвать ссылку");
       if (st.fresh && String(st.fresh.id) === String(x.id)) st.fresh = null;
-      toast("Ссылка отозвана"); invalidate(`people/${p.id}/shares`);
+      toast("Ссылка отозвана"); invalidate(`${base}/shares`);
       await load();
     } catch (e) { toast(e.message || "Не получилось отозвать", { kind: "error" }); }
   });

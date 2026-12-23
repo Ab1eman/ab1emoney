@@ -74,9 +74,32 @@ def create(conn: sqlite3.Connection, person_id: int, days: int, note: str | None
     return _out(common.get_or_404(conn, "share_links", ident, "share_link"), token)
 
 
+def create_space(conn: sqlite3.Connection, space_id: int, days: int, note: str | None, actor: str,
+                 token: str | None = None) -> dict:
+    """Ссылка соседу на раздел общих трат (§4.27): та же ссылка, другая страница."""
+    space = common.get_or_404(conn, "shared_spaces", space_id, "shared_space")
+    if people.get(conn, space["person_id"])["is_archived"]:
+        raise common.invalid({"person_id": "человек в архиве"})
+    token = token or new_token()
+    created = timeutil.now()
+    ident = common.insert(conn, "share_links", {
+        "person_id": space["person_id"], "space_id": space_id, "token_hash": token_hash(token), "note": note,
+        "created_at": timeutil.to_ts(created), "expires_at": timeutil.to_ts(created + timedelta(days=days))})
+    common.audit(conn, actor, "share_links", ident, "create", {"days": [None, days], "space": [None, space_id]})
+    return _out(common.get_or_404(conn, "share_links", ident, "share_link"), token)
+
+
+def active_space(conn: sqlite3.Connection, space_id: int) -> list[dict]:
+    common.get_or_404(conn, "shared_spaces", space_id, "shared_space")
+    rows = common.rows(conn, f"SELECT l.* FROM share_links l JOIN people p ON p.id=l.person_id WHERE l.space_id=? "
+                             f"AND {LIVE} ORDER BY l.id DESC", (space_id, timeutil.now_ts()))
+    return [_out(r) for r in rows]
+
+
 def active(conn: sqlite3.Connection, person_id: int) -> list[dict]:
     people.get(conn, person_id)
     rows = common.rows(conn, f"SELECT l.* FROM share_links l JOIN people p ON p.id=l.person_id WHERE l.person_id=? "
+                             f"AND l.space_id IS NULL "
                              f"AND {LIVE} ORDER BY l.id DESC", (person_id, timeutil.now_ts()))
     return [_out(r) for r in rows]
 
@@ -120,7 +143,11 @@ def _promise(p: dict, owed_now: int) -> dict:
 
 
 def public_page(conn: sqlite3.Connection, link: dict) -> dict:
-    """SharedPageOut — всё, что видит должник."""
+    """SharedPageOut — всё, что видит должник; у ссылки на общий раздел — SharedSpacePageOut."""
+    if link["space_id"]:
+        from budget.services import shared
+
+        return shared.public_page(conn, link)
     person = people.get(conn, link["person_id"])
     stats, rating, promise_rows = debts.person_summary(conn, person["id"])
     owed_now = debts.owed(conn, person["id"])[0]

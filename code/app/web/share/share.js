@@ -30,10 +30,10 @@ function token() {
   return m ? decodeURIComponent(m[1]) : null;
 }
 
-function brand(asOf) {
+function brand(asOf, sub = "Выписка по задолженности") {
   return `<header class="sh-brand">
     <div class="sh-logo" aria-hidden="true">A</div>
-    <div><div class="sh-brand-name">Абли Мани</div><div class="sh-brand-sub">Выписка по задолженности</div></div>
+    <div><div class="sh-brand-name">Абли Мани</div><div class="sh-brand-sub">${sub}</div></div>
   </header>${asOf ? `<p class="sh-asof">Актуально на ${dateLong(asOf)}${asOf.length > 10 ? `, ${asOf.slice(11, 16)}` : ""}</p>` : ""}`;
 }
 function invalid() {
@@ -127,6 +127,31 @@ function render(d) {
     </footer>`;
 }
 
+// ------------------------------------------------------------------ общие траты с соседом (§4.27)
+const SHARED_KIND = { groceries: "Продукты", household: "Хозтовары", rent: "Аренда", internet: "Интернет", utilities: "Коммуналка", other: "Другое", deposit: "Депозит" };
+const monthName = ym => { const n = new Date(`${ym}-15T12:00:00`).toLocaleDateString("ru", { month: "long", year: "numeric" }).replace(" г.", ""); return n[0].toUpperCase() + n.slice(1); };
+function renderShared(d) {
+  document.title = `${d.title} · общие траты`;
+  const owe = d.you_owe;
+  const months = [...new Set([...d.expenses, ...d.settlements].map(x => x.date.slice(0, 7)))].sort().reverse();
+  const exp = e => `<tr><td class="nw">${dateShort(e.date).slice(0, 5)}</td>
+    <td>${esc(e.title || SHARED_KIND[e.kind])}<div class="sh-muted">${e.title && e.title !== SHARED_KIND[e.kind] ? `${SHARED_KIND[e.kind]} · ` : ""}${e.paid_by_you ? "платили вы" : "платил сосед"}</div>
+      ${e.items.length ? `<details class="sh-items"><summary>Позиции · ${e.items.length}</summary>${e.items.map(i => `<div><span>${esc(i.name)}</span><b>${num(i.amount)}</b></div>`).join("")}</details>` : ""}</td>
+    <td class="r">${num(e.total)}</td><td class="r">${num(e.your_share)}</td></tr>`;
+  const move = m => `<tr class="sh-move"><td class="nw">${dateShort(m.date).slice(0, 5)}</td><td>Перевод ${m.from_you ? "от вас" : "вам"}</td><td class="r">${num(m.amount)}</td><td></td></tr>`;
+  page.innerHTML = `${brand(d.as_of, "Общие траты")}
+    <section class="sh-card sh-hero"><div class="sh-name">${esc(d.title)} · ${esc(d.name)}</div>
+      <div class="sh-k">${owe > 0 ? "Вы должны соседу" : owe < 0 ? "Сосед должен вам" : "Вы в расчёте"}</div>
+      <div class="sh-big ${owe > 0 ? "" : "pos"}">${som(Math.abs(owe))}</div></section>
+    ${months.map(m => {
+      const es = d.expenses.filter(e => e.date.startsWith(m)), ms = d.settlements.filter(x => x.date.startsWith(m));
+      const spent = es.filter(e => e.kind !== "deposit");
+      return `<section class="sh-card"><div class="sh-card-head"><span>${monthName(m)}</span><span class="sh-muted">всего ${num(spent.reduce((a, e) => a + e.total, 0))} · ваша доля ${num(spent.reduce((a, e) => a + e.your_share, 0))}</span></div>
+        <table class="sh-table"><thead><tr><th>Дата</th><th>Что</th><th class="r">Всего</th><th class="r">Ваша доля</th></tr></thead><tbody>${es.map(exp).join("")}${ms.map(move).join("")}</tbody></table></section>`;
+    }).join("") || `<section class="sh-card"><p class="sh-muted">Общих трат пока нет.</p></section>`}
+    <footer class="sh-foot"><p>Страница только для просмотра и отражает данные на момент открытия. Суммы в сомах, депозит в итог месяца не входит. Ссылка действует до ${dateLong(d.expires_at)}.</p></footer>`;
+}
+
 const DEMO = {
   name: "Иван П.", owed_now: 1500000, as_of: new Date(Date.now() + 6 * 3600e3).toISOString().slice(0, 16), expires_at: new Date(Date.now() + 30 * 864e5).toISOString(),
   promise: { amount: 1500000, date_from: "2026-12-04", date_to: "2026-12-06", status: "open" },
@@ -162,7 +187,8 @@ async function main() {
     if (r.status === 429) return failed("Слишком много запросов", "Подождите минуту и обновите страницу.");
     if (!r.ok) return failed("Не удалось загрузить", `Сервер ответил ошибкой ${r.status}. Обновите страницу позже.`);
     const j = await r.json();
-    render(j?.data ?? j);
+    const d = j?.data ?? j;
+    (d.view === "shared" ? renderShared : render)(d);
   } catch { failed("Не удалось загрузить", "Нет связи с сервером. Проверьте подключение и обновите страницу."); }
 }
 main();
