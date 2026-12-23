@@ -21,7 +21,7 @@ from budget.bot import drafts, fmt, keyboards, views
 from budget.bot.fmt import split_text
 from budget.bot.session import Attempts
 from budget.export import monthly
-from budget.services import common, debts, encrypted_backup, operations, plan, repeat, schedule, settings
+from budget.services import common, debts, encrypted_backup, operations, pay, plan, repeat, schedule, settings
 
 log = logging.getLogger("budget.bot")
 # при постоянном сбое отправки не пересобираем файл каждые 30 секунд: три попытки в час на (бюджет, вид, день)
@@ -444,10 +444,48 @@ async def tg_notices(bot, hub) -> int:
     return sent
 
 
+# ------------------------------------------------------------------ «Я перевёл» со страницы должника (§4.28)
+def _claims(db) -> list[dict]:
+    with db.read() as conn:
+        return pay.waiting(conn)
+
+
+def _claim_notified(db, ident: int) -> None:
+    with db.write() as conn:
+        pay.mark_notified(conn, ident)
+
+
+async def pay_claims(bot, hub) -> int:
+    """Спросить владельца, пришли ли деньги. Сразу, а не в час напоминаний, и даже если они выключены:
+    без ответа долг у человека так и висит."""
+    sent = 0
+    for user, _, contexts in await asyncio.to_thread(hub.reminder_targets):
+        for ctx in contexts:
+            try:
+                for claim in await asyncio.to_thread(hub.run_in, ctx, _claims, ctx.db):
+                    if not TRIES.allow((ctx.public_id, "claim", claim["id"])):
+                        continue
+                    prefix = f"[{ctx.name}] " if len(contexts) > 1 else ""
+                    await bot.send_message(
+                        user.tg_user_id, f"{prefix}{claim['display_name']}: на странице долга отмечен перевод "
+                                         f"{fmt.som(claim['amount'])} ({timeutil.ru_date(claim['created_at'][:10])}, "
+                                         f"{claim['created_at'][11:16]}).\nДеньги пришли? Без твоего «Да» долг не "
+                                         "изменится.",
+                        reply_markup=keyboards.pay_claim(ctx.public_id, claim["id"]))
+                    await asyncio.to_thread(hub.run_in, ctx, _claim_notified, ctx.db, claim["id"])
+                    sent += 1
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 — в тексте ошибки бывают суммы и имена
+                log.error("вопрос о переводе, бюджет %s: %s", ctx.public_id, type(exc).__name__)
+    return sent
+
+
 async def loop(bot, hub, pause: float = CHECK_SECONDS) -> None:
     while True:
         try:
             await tg_notices(bot, hub)
+            await pay_claims(bot, hub)
             await tick(bot, hub)
         except asyncio.CancelledError:
             raise

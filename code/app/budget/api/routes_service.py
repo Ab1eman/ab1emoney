@@ -11,7 +11,7 @@ from budget.access.policy import policy
 from budget.api import common as api
 from budget.auth import lan_pin
 from budget.enums import CATEGORY_ICONS, OP_TYPE_LABELS
-from budget.services import accounts, bootstrap, categories, common, people, rates, settings, templates
+from budget.services import accounts, bootstrap, categories, common, pay, people, rates, settings, templates
 
 router = APIRouter()
 
@@ -93,6 +93,19 @@ def _visible_settings(conn, readonly: bool) -> dict:
 @router.get("/settings", dependencies=[policy("owner")])
 def get_settings(request: Request):
     return api.respond(S.SettingsOut, api.read(request, settings.get_all))
+
+
+@router.get("/settings/pay", dependencies=[policy("owner")])
+def get_pay(request: Request):
+    return api.respond(S.PaySettingsOut, api.read(request, pay.state))
+
+
+@router.patch("/settings/pay", dependencies=[policy("owner")])
+def patch_pay(request: Request, body: S.PaySettingsPatch):
+    """QR для возврата долга (§4.28). Не через api.write: реквизиты не должны остаться в ключах повторов."""
+    with api.writing(request) as conn:
+        out = pay.save(conn, api.sent(body), api.actor_of(request))
+    return api.respond(S.PaySettingsOut, out)
 
 
 @router.patch("/settings", dependencies=[policy("owner")])

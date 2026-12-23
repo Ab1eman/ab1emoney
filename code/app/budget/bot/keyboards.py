@@ -142,6 +142,11 @@ def reminder(public_id: str, code: str, ident: int) -> InlineKeyboardMarkup:
     return _markup([[_b(REMINDER_OK[code], f"{base}:ok"), _b("Отложить на завтра", f"{base}:zz")]])
 
 
+def pay_claim(public_id: str, ident: int) -> InlineKeyboardMarkup:
+    """«Я перевёл» со страницы должника: деньги пришли?"""
+    return _markup([[_b("Да, пришли", f"c:{public_id}:{ident}:ok"), _b("Нет", f"c:{public_id}:{ident}:no")]])
+
+
 def repeat(public_id: str, items: list[tuple[int, str]]) -> InlineKeyboardMarkup:
     """«Как вчера»: по кнопке на привычную трату; в данных — номер из запомненного предложения."""
     return _markup([[_b(label[:60], f"y:{public_id}:{n}")] for n, label in items[:10]])

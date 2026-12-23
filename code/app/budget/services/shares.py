@@ -148,6 +148,8 @@ def public_page(conn: sqlite3.Connection, link: dict) -> dict:
         from budget.services import shared
 
         return shared.public_page(conn, link)
+    from budget.services import pay
+
     person = people.get(conn, link["person_id"])
     stats, rating, promise_rows = debts.person_summary(conn, person["id"])
     owed_now = debts.owed(conn, person["id"])[0]
@@ -179,4 +181,4 @@ def public_page(conn: sqlite3.Connection, link: dict) -> dict:
             "promises": [_promise(p, owed_now) for p in shown],
             "reliability": reliability,
             "totals": {"lent": totals["lent"], "repaid": totals["repaid"], "forgiven": totals["forgiven"]},
-            "events": events}
+            "events": events, "pay": pay.for_debtor(conn, person["id"], owed_now)}

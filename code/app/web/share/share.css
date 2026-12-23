@@ -122,3 +122,18 @@ body { overflow-wrap: break-word; }
 .sh-items div { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; color: var(--text-2); }
 .sh-items span { overflow-wrap: anywhere; }
 .sh-move td { color: var(--pos); }
+
+/* возврат через банк (§4.28) */
+.sh-pay { display: flex; flex-direction: column; gap: 10px; }
+.sh-pay p { margin: 0; }
+.sh-btn { display: block; width: 100%; min-height: 48px; padding: 12px 14px; border: 0; border-radius: 12px; background: var(--surface-2); color: var(--text); font: 650 16px/1.4 var(--font); text-align: center; text-decoration: none; cursor: pointer; }
+.sh-btn.main { background: #1A62CC; color: #fff; }
+.sh-btn:focus-visible, .sh-qr summary:focus-visible, .sh-paid input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sh-btn[disabled] { opacity: .6; cursor: default; }
+.sh-btn[hidden], .sh-paid[hidden], .sh-note[hidden] { display: none; }
+.sh-note { background: var(--surface-2); border-radius: 12px; padding: 10px 12px; font-size: 14px; }
+.sh-qr summary { cursor: pointer; color: var(--accent); font-weight: 600; font-size: 14px; padding: 4px 0; }
+.sh-qr svg { display: block; width: 100%; max-width: 300px; margin: 8px auto 0; border-radius: 10px; }
+.sh-paid { display: flex; flex-direction: column; gap: 8px; }
+.sh-paid label { font-size: 13px; color: var(--text-3); }
+.sh-paid input { width: 100%; min-height: 48px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--text); font: 650 18px/1.3 var(--font); }

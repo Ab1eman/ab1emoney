@@ -129,7 +129,8 @@ def test_page_shows_the_debt_and_history(fast, debtor):
 def test_page_has_only_allowed_fields_and_no_secrets(fast, debtor):
     data = page(fast, share(fast, debtor, note="ПОМЕТКА-ССЫЛКИ-СЕКРЕТ")["token"])
     assert set(data) == {"name", "owed_now", "as_of", "expires_at", "promise", "promises", "reliability", "totals",
-                         "events"}
+                         "events", "pay"}
+    assert data["pay"] is None                       # реквизиты — только если владелец включил (§4.28)
     assert all(set(e) == {"date", "kind", "amount", "balance_after"} for e in data["events"])
     assert all(set(p) == {"amount", "date_from", "date_to", "status"} for p in [data["promise"], *data["promises"]])
     assert set(data["reliability"]) == {"score", "label", "on_time_share", "avg_days"}

@@ -812,3 +812,7 @@ body[data-route="setup"] .tabbar { display: none; }
 .shared-item.mine { color: var(--text-3); }
 .shared-item.mine small { color: var(--text-3); }
 .shared-hero .btn { white-space: nowrap; padding-inline: 10px; font-size: 15px; }
+
+/* «Возврат долга по ссылке» (§4.28) */
+.pay-sheet { display: flex; flex-direction: column; gap: 12px; }
+.pay-sheet > * { margin: 0; }

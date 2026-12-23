@@ -39,7 +39,7 @@ export async function shareSheet(p, o = {}) {
   }
   function draw() {
     render(host, html`
-      <p class="muted" style="margin:0 0 10px">${o.intro || `${name} увидит только свой долг, историю займов и возвратов, обещание и надёжность — без кнопок, без других людей и без ваших счетов.`}</p>
+      <p class="muted" style="margin:0 0 10px">${o.intro || `${name} увидит только свой долг, историю займов и возвратов, обещание и надёжность — без других людей и без ваших счетов. Кнопка оплаты появится, если включить её в «Настройки → Возврат долга по ссылке».`}</p>
       <div class="field"><span>Срок ссылки</span>
         <div class="seg">${DAYS.map(d => html`<button type="button" class="seg-btn ${st.days === d ? "on" : ""}" data-sh-days="${d}">${d} дней</button>`)}</div></div>
       <label class="field" style="margin-top:10px"><span>${o.noteLabel || "Пометка для себя (должник её не увидит)"}</span>

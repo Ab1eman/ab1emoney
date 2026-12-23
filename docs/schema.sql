@@ -604,3 +604,18 @@ CREATE TABLE shared_expenses (
 CREATE INDEX ix_shared_expense_space ON shared_expenses(space_id);
 CREATE UNIQUE INDEX ux_shared_my_op ON shared_expenses(my_op_id) WHERE deleted_at IS NULL AND my_op_id IS NOT NULL;
 CREATE UNIQUE INDEX ux_shared_their_op ON shared_expenses(their_op_id) WHERE deleted_at IS NULL;
+
+-- 015: «Я перевёл» со страницы должника (contract.md §4.28).
+-- Это только слова должника: долг меняет операция, которую создаёт подтверждение владельца.
+CREATE TABLE pay_claims (
+    id            INTEGER PRIMARY KEY,
+    person_id     INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+    link_id       INTEGER REFERENCES share_links(id) ON DELETE SET NULL,
+    amount        INTEGER NOT NULL CHECK (amount > 0),        -- тыйыны
+    status        TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','confirmed','rejected')),
+    created_at    TEXT NOT NULL,
+    notified_at   TEXT,                       -- когда бот спросил владельца
+    decided_at    TEXT,
+    operation_id  INTEGER REFERENCES operations(id) ON DELETE SET NULL
+);
+CREATE INDEX ix_pay_claims_person ON pay_claims(person_id);

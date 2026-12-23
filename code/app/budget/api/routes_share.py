@@ -1,5 +1,7 @@
 """Публичная зона {BASE}/s/ — страница должника (п. 24, contract.md §4.16). Без входа, только чтение.
 
+Единственная запись — POST /s/<токен>/paid, «Я перевёл» (§4.28): кладёт вопрос владельцу, долга не меняет.
+
 Это единственные адреса приложения без входа (на сервере Access пропускает только их), поэтому всё,
 что начинается с /s/, обслуживается здесь и никуда дальше не проваливается: неизвестное — 404.
 """
@@ -11,13 +13,14 @@ from collections import deque
 
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, Response
+from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from budget import schemas as S, scope
 from budget.access import shares as access_shares
 from budget.api import common as api
 from budget.errors import ERROR_STATUS, ApiError, ErrorCode
-from budget.services import shares
+from budget.services import pay, shares
 
 router = APIRouter()
 
@@ -25,7 +28,7 @@ router = APIRouter()
 ASSETS = {"share/share.css": "share/share.css", "share/share.js": "share/share.js", "js/charts.js": "js/charts.js",
           "js/chartfx.js": "js/chartfx.js", "js/format.js": "js/format.js",
           # значок вкладки: без него браузер просит /favicon.ico, а это вне /s/ (на сервере — за входом)
-          "share/icon.svg": "share/icon.svg"}
+          "share/icon.svg": "share/icon.svg", "share/qr.js": "share/qr.js"}
 PAGE = "share/index.html"
 HEADERS = {
     "X-Robots-Tag": "noindex, nofollow, noarchive", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store",
@@ -34,6 +37,7 @@ HEADERS = {
     "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; "
                                "form-action 'none'",
 }
+MAX_BODY = 200           # {"amount": …} — больше в «Я перевёл» ничего нет
 BAD_DELAY = 0.4          # пауза перед ответом на чужой токен: перебор и так безнадёжен (256 бит), но не бесплатен
 
 
@@ -133,12 +137,40 @@ def _valid(request: Request, token: str) -> bool:
         return shares.find(conn, token) is not None
 
 
+def _paid(request: Request, token: str, amount: int) -> dict | None:
+    ctx = _budget_ctx(request, token)
+    if ctx is None:
+        return None
+    with scope.use(ctx), ctx.db.write() as conn:
+        link = shares.find(conn, token)
+        if not link:
+            return None
+        pay.claim(conn, link, amount)
+        return shares.public_page(conn, link)
+
+
+async def _amount(request: Request) -> int | None:
+    """Тело «Я перевёл». Читаем не больше MAX_BODY: зона открыта всем."""
+    body = b""
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > MAX_BODY:
+            return None
+    try:
+        return S.SharedPaidIn.model_validate_json(body).amount
+    except ValidationError:
+        return None
+
+
 @router.api_route("/s/{rest:path}", methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"])
 async def public(request: Request, rest: str):
     limiter: Limiter = request.app.state.share_limiter
     ip = client_ip(request)
     if not limiter.hit(ip):
         return _too_often()
+    token, _, tail = rest.partition("/")
+    if request.method == "POST" and tail == "paid" and shares.TOKEN_RE.fullmatch(token):
+        return await _paid_answer(request, limiter, ip, token)
     if request.method not in ("GET", "HEAD"):
         return _gone()
     web = api.config_of(request).web_dir
@@ -146,7 +178,6 @@ async def public(request: Request, rest: str):
         path = web / ASSETS[rest]
         return FileResponse(path) if path.is_file() else _gone()
 
-    token, _, tail = rest.partition("/")
     if tail not in ("", "data") or not shares.TOKEN_RE.fullmatch(token):
         return _gone()
     if tail == "data" and request.method != "GET":
@@ -159,10 +190,29 @@ async def public(request: Request, rest: str):
         if await run_in_threadpool(_valid, request, token):
             path = web / PAGE                   # открытие самой страницы просмотром не считается:
             return FileResponse(path) if path.is_file() else _gone()   # её грабят и роботы мессенджеров
-    allowed = limiter.miss(ip)
-    await asyncio.sleep(request.app.state.share_delay)
-    if not allowed:
-        return _too_often()
+    refused = await _refuse(request, limiter, ip)
+    if refused:
+        return refused
     if not tail and (web / PAGE).is_file():     # та же страница, но 404: она сама покажет «недействительна»
         return FileResponse(web / PAGE, status_code=404)
     return _gone()
+
+
+async def _refuse(request: Request, limiter: Limiter, ip: str) -> Response | None:
+    """Неверный токен: учесть и выждать. Ответ — если неверных уже слишком много."""
+    allowed = limiter.miss(ip)
+    await asyncio.sleep(request.app.state.share_delay)
+    return None if allowed else _too_often()
+
+
+async def _paid_answer(request: Request, limiter: Limiter, ip: str, token: str) -> Response:
+    amount = await _amount(request)
+    if amount is None:
+        return _error(ErrorCode.VALIDATION_ERROR, "Проверьте сумму.")
+    try:
+        page = await run_in_threadpool(_paid, request, token, amount)
+    except ApiError as exc:
+        return _error(exc.code, exc.message)
+    if page is None:
+        return await _refuse(request, limiter, ip) or _gone()
+    return api.respond(S.SharedPageOut, page)

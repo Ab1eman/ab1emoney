@@ -7,6 +7,7 @@ import { apiGet, apiSend, apiDirect, authHeaders, isMock, fileUrl, resetMockStat
 import { topbar, accIcon } from "./common.js";
 import { tg } from "../tg.js";
 import { applyThemePref, swInfo, applyUpdate } from "../app.js";
+import { paySheet, paySub } from "./paysheet.js";
 import { BUILD } from "../version.js";
 import { accountsOn, isAdmin, readOnly, switcherRow, applyMe, onMeChange, canRenameBudget, budgetName, refreshMe, loginErrText } from "../accounts.js";
 
@@ -18,7 +19,8 @@ export async function mount(el, params, ctx) {
   const own = !readOnly(), admin = !accountsOn() || isAdmin();
   if (own) apiGet("backups").then(b => { backups = b.items; draw(); }).catch(() => { backups = []; draw(); });
   // напоминания человека (волна 6, п. 5) — свои у каждого; на ядре без них — null, строки нет
-  let rem = null, bpw = null;
+  let rem = null, bpw = null, pay = null;
+  if (own) apiGet("settings/pay", {}, { fresh: true }).then(r => { pay = r; draw(); }).catch(() => {});
   // пароль зашифрованной копии в бот (волна 6, п. 7): только запись; на ядре без него — строки нет
   if (own) apiGet("settings/backup-password", {}, { fresh: true }).then(r => { bpw = r; draw(); }).catch(() => {});
   if (accountsOn()) apiGet("me/reminders", {}, { fresh: true }).then(r => { rem = r; draw(); }).catch(() => {});
@@ -53,6 +55,9 @@ export async function mount(el, params, ctx) {
         sub: a.kind === "credit_card" ? (a.balance > 0 ? `свои ${money(a.balance)} сверху · доступно ${money(a.credit_available)}` : `использовано ${money(a.credit_used)} из ${money(a.credit_limit, { round: true })}`) : `${money(a.balance, { cur: a.currency })} на ${fmtDate(a.balance_as_of?.slice(0, 10))}`,
         side: s.default_account_id === a.id ? badge("по умолчанию", "accent") : "", act: "acc", attrs: `data-id="${a.id}"`, chevron: true }))}</div>
       <p class="field-hint" style="padding:0 4px">Тап по счёту — «сейчас на счёте столько» (снимок остатка), счёт по умолчанию и слова, по которым ввод узнаёт счёт.</p>
+
+      ${pay ? html`<div class="sec-title"><span>Долги</span></div>
+      <div class="card list">${row({ lead: html`<span class="more-ico">${ico("handCoins", { size: 20 })}</span>`, title: "Возврат долга по ссылке", sub: paySub(pay), act: "pay", chevron: true })}</div>` : ""}
 
       <div class="sec-title"><span>Категории</span></div>
       <div class="card list">${row({ lead: html`<span class="more-ico">${ico("grid", { size: 20 })}</span>`, title: "Группы и категории", sub: "добавить, переименовать, значок, цвет, порядок, скрыть, удалить", act: "categories", chevron: true })}</div>
@@ -145,6 +150,7 @@ export async function mount(el, params, ctx) {
     if (a === "me-link") linkSheet();
     if (a === "reminders") remindersSheet();
     if (a === "backup-pw") backupPwSheet();
+    if (a === "pay") paySheet(pay, p => { pay = p; draw(); });
     if (a === "excel") excelSheet();
     if (a === "backup") { const r = await apiSend("POST", "backups", null, { label: "резервная копия" }); toast("Делаю копию…"); r.done.then(x => { if (x.data?.name) { backups = [x.data, ...(backups || []).filter(b2 => b2.name !== x.data.name)]; draw(); toast("Копия готова"); } }).catch(e => toast(e.message, { kind: "err" })); }
     if (a === "dl") { if (isMock()) toast("На моках файлов копий нет", { kind: "err" }); else location.href = fileUrl(`backups/${b.dataset.name}`); }

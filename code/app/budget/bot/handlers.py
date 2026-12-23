@@ -24,7 +24,7 @@ from budget.bot.fmt import MAX_MESSAGE, split_text    # noqa: F401 — split_tex
 from budget.bot.session import BAD_LINK, PAYLOAD, Context, Gate
 from budget.errors import ApiError, ErrorCode
 from budget.scope import BudgetCtx
-from budget.services import debts, imports, rates, settings
+from budget.services import debts, imports, pay, rates, settings
 
 log = logging.getLogger("budget.bot")
 MAX_TEXT = 1000
@@ -529,6 +529,26 @@ def build_router(ctx: Context) -> Router:
                 await redraw(query, f"{text}\n— оформляю возврат ниже")
                 await query.answer()
         except (drafts.DraftError, ApiError) as exc:
+            await query.answer(error_text(exc), show_alert=True)
+
+    @router.callback_query(F.data.regexp(r"^c:b[a-z2-7]{12}:\d+:(ok|no)$"))
+    async def pay_claim_button(query: CallbackQuery):
+        _, public_id, ident, action = query.data.split(":")
+        budget = await owner_budget(query, public_id)
+        if budget is None:
+            return
+        text = query.message.text or ""
+        try:
+            if action == "no":
+                await ctx.write(budget, lambda c: pay.reject(c, int(ident)))
+                await redraw(query, f"{text}\n— не пришли, долг прежний")
+                await query.answer("Понял")
+                return
+            made, account = await ctx.write(budget, lambda c: pay.confirm(c, int(ident), drafts.ACTOR))
+            await redraw(query, f"{text}\n— " + (f"возврат записан на «{account}»" if made else
+                                                 "этот возврат уже был записан, второй раз не пишу"))
+            await query.answer("Записал" if made else "Уже записано")
+        except ApiError as exc:
             await query.answer(error_text(exc), show_alert=True)
 
     @router.callback_query(F.data.regexp(r"^y:b[a-z2-7]{12}:\d+$"))

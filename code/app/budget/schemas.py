@@ -784,6 +784,7 @@ class PersonMergePreview(Out):
     templates: int
     share_links: int
     shared_spaces: int = 0
+    pay_claims: int = 0
     aliases: int
     rules: int
 
@@ -937,6 +938,36 @@ class SharedEvent(Out):
     balance_after: Money
 
 
+class SharedPayClaim(Out):
+    amount: Money
+    date: Date
+    status: Literal["pending", "rejected"]
+
+
+class SharedPay(Out):
+    """Возврат через банк (§4.28). В ссылке — реквизиты владельца: он сам включил их показ должнику."""
+    link: str                        # ELQR с суммой долга
+    claim: SharedPayClaim | None     # «Я перевёл», ждущее ответа владельца или не подтверждённое им
+
+
+class SharedPaidIn(In):
+    amount: Annotated[int, Field(gt=0, strict=True)]
+
+
+class PaySettingsOut(Out):
+    enabled: bool
+    qr_set: bool                     # самой ссылки ответ не содержит: в ней номер телефона
+    recipient: str | None            # имя из QR
+    last4: str | None                # последние 4 цифры реквизита
+    account_id: int | None           # куда записывать возврат; None — счёт по умолчанию
+
+
+class PaySettingsPatch(In):
+    enabled: Annotated[bool, Field(strict=True)] | None = None
+    link: Annotated[str, Field(max_length=1000)] | None = None   # содержимое QR; "" — удалить
+    account_id: int | None = None
+
+
 class SharedPageOut(Out):
     """ВСЁ, что видит должник по ссылке. Лишних полей модель не пропустит."""
     name: str                        # как назвал владелец
@@ -948,6 +979,7 @@ class SharedPageOut(Out):
     reliability: SharedReliability | None  # None — мало данных
     totals: SharedTotals
     events: list[SharedEvent]        # старые → новые
+    pay: SharedPay | None = None     # None — владелец не включил оплату или долга нет
 
 
 class DebtRow(Out):

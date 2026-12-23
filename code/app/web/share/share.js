@@ -1,5 +1,5 @@
 // Публичная выписка по задолженности (отзыв владельца №24). Отдельная страница: без основного приложения,
-// без service worker, без навигации и кнопок. Всё публичное — под …/s/ (на сервере Access открывает только /budget/s):
+// без service worker и навигации. Кнопки есть только у возврата через банк (§4.28), если владелец его включил. Всё публичное — под …/s/ (на сервере Access открывает только /budget/s):
 // страница …/s/<токен>, данные …/s/<токен>/data, этот файл …/s/share/share.js, графики …/s/js/{charts,chartfx,format}.js.
 // CSP default-src 'self': только свои файлы, без инлайн-скриптов; все пути относительные.
 // Текстов обещаний нет (там слова владельца о его доходах) — только суммы, даты и статус.
@@ -29,6 +29,9 @@ function token() {
   const m = /\/s\/([^/?#]+)\/?$/.exec(location.pathname);
   return m ? decodeURIComponent(m[1]) : null;
 }
+
+/** …/s/<токен>/data и …/s/<токен>/paid — от корня приложения. */
+const address = what => `${location.pathname.replace(/s\/[^/]+\/?$/, "")}s/${encodeURIComponent(token())}/${what}`;
 
 function brand(asOf, sub = "Выписка по задолженности") {
   return `<header class="sh-brand">
@@ -86,6 +89,74 @@ function relBlock(rel) {
   </section>`;
 }
 
+// ------------------------------------------------------------------ возврат через банк (§4.28)
+/** «1 500,50» → тыйыны; не число — null. */
+function parseSum(s) {
+  const t = s.replace(/[\s\u00a0]/g, "").replace(",", ".");
+  return /^\d+(\.\d{1,2})?$/.test(t) ? Math.round(Number(t) * 100) : null;
+}
+function payBlock(d) {
+  const p = d.pay;
+  if (!p) return "";
+  const phone = matchMedia("(pointer: coarse)").matches;
+  const c = p.claim;
+  // пока владелец не ответил, кнопки оплаты нет — чтобы не заплатили второй раз
+  if (c?.status === "pending") return `<section class="sh-card sh-pay"><div class="sh-k">Возврат через банк</div>
+    <p class="sh-note">Перевод ${som(c.amount)} от ${dateShort(c.date)} отмечен. Долг изменится, когда отправитель ссылки подтвердит, что деньги пришли.</p></section>`;
+  return `<section class="sh-card sh-pay" id="pay">
+    <div class="sh-k">Возврат через банк</div>
+    ${c?.status === "rejected" ? `<p class="sh-note neg">Отправитель не нашёл перевод на ${som(c.amount)} от ${dateShort(c.date)}. Проверьте его в своём банке и отметьте ещё раз.</p>` : ""}
+    <a class="sh-btn main" href="${esc(p.link)}" target="_blank" rel="noopener noreferrer">Оплатить ${som(d.owed_now)}</a>
+    <p class="sh-muted">Откроется список банков, выберите свой. Сумма подставится сама, её можно изменить в банке, если он это разрешает.</p>
+    <details class="sh-qr"${phone ? "" : " open"}><summary>QR-код для оплаты с другого экрана</summary><div data-qr></div></details>
+    <button type="button" class="sh-btn" data-paid>Я перевёл</button>
+    <div class="sh-paid" hidden><label for="sum">Сколько вы перевели, сом</label>
+      <input id="sum" inputmode="decimal" autocomplete="off" value="${esc(String(d.owed_now / 100).replace(".", ","))}">
+      <button type="button" class="sh-btn main" data-send>Сообщить о переводе</button></div>
+    <p class="sh-note neg" data-err role="alert" hidden></p>
+  </section>`;
+}
+function bindPay(d) {
+  const box = document.getElementById("pay");
+  if (!box) return;
+  const qrBox = box.querySelector(".sh-qr"), err = box.querySelector("[data-err]");
+  const fail = msg => { err.textContent = msg; err.hidden = !msg; };
+  const showQr = async () => {
+    const host = box.querySelector("[data-qr]");
+    if (!qrBox.open || host.firstChild) return;
+    try {
+      const q = (await import("./qr.js")).default(0, "M");
+      q.addData(d.pay.link, "Byte"); q.make();
+      const n = q.getModuleCount();
+      let path = "";
+      for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (q.isDark(r, c)) path += `M${c + 4} ${r + 4}h1v1h-1z`;
+      host.innerHTML = `<svg viewBox="0 0 ${n + 8} ${n + 8}" shape-rendering="crispEdges" role="img" aria-label="QR-код для оплаты"><path fill="#fff" d="M0 0h${n + 8}v${n + 8}H0z"/><path fill="#000" d="${path}"/></svg>`;
+    } catch { fail("QR-код не загрузился. Обновите страницу."); }
+  };
+  qrBox.addEventListener("toggle", showQr);
+  showQr();
+  box.querySelector("[data-paid]")?.addEventListener("click", e => {
+    e.target.hidden = true;
+    box.querySelector(".sh-paid").hidden = false;
+    box.querySelector("#sum").focus();
+  });
+  box.querySelector("[data-send]")?.addEventListener("click", async e => {
+    const amount = parseSum(box.querySelector("#sum").value);
+    if (!amount || amount > d.owed_now) return fail(`Укажите сумму не больше ${fmtNum(d.owed_now, { decimals: "auto" })} сом.`);
+    fail("");
+    e.target.disabled = true;
+    try {
+      const r = await fetch(address("paid"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ amount }), cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer" });
+      const j = await r.json().catch(() => null);
+      if (r.status === 404) return invalid();
+      if (!r.ok) return fail(j?.error?.message || "Не получилось. Попробуйте позже.");
+      render(j?.data ?? j);
+      document.querySelector(".sh-pay")?.scrollIntoView({ block: "center" });
+    } catch { fail("Нет связи с сервером. Попробуйте ещё раз."); }
+    finally { e.target.disabled = false; }
+  });
+}
+
 function render(d) {
   const owed = d.owed_now ?? 0;
   const events = (d.events || []).slice().sort((a, b) => (d10(a.date) < d10(b.date) ? -1 : d10(a.date) > d10(b.date) ? 1 : 0));
@@ -104,6 +175,7 @@ function render(d) {
         ${t.forgiven ? `<div><span>Списано</span><b>${som(t.forgiven)}</b></div>` : ""}
       </div>
     </section>
+    ${payBlock(d)}
     ${promiseBlock(d.promise, owed)}
     ${relBlock(d.reliability)}
     ${series.length > 1 ? `<section class="sh-card">
@@ -122,9 +194,10 @@ function render(d) {
     </section>
     ${promisesList(d.promises)}
     <footer class="sh-foot">
-      <p>Страница только для просмотра и отражает данные на момент открытия.${d.expires_at ? ` Ссылка действует до ${dateLong(d.expires_at)}.` : ""}</p>
+      <p>Страница отражает данные на момент открытия.${d.expires_at ? ` Ссылка действует до ${dateLong(d.expires_at)}.` : ""}</p>
       <p>Если сумма или даты расходятся с вашими, напишите отправителю ссылки.</p>
     </footer>`;
+  bindPay(d);
 }
 
 // ------------------------------------------------------------------ общие траты с соседом (§4.27)
@@ -179,10 +252,7 @@ async function main() {
   const t = token();
   if (!t) return invalid();
   try {
-    // корень приложения (…/budget/) + s/<токен>/data — как просил B1
-    const root = location.pathname.replace(/s\/[^/]+\/?$/, "");
-    const url = `${root}s/${encodeURIComponent(t)}/data`;
-    const r = await fetch(url, { cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer" });
+    const r = await fetch(address("data"), { cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer" });
     if (r.status === 404 || r.status === 410 || r.status === 403) return invalid();
     if (r.status === 429) return failed("Слишком много запросов", "Подождите минуту и обновите страницу.");
     if (!r.ok) return failed("Не удалось загрузить", `Сервер ответил ошибкой ${r.status}. Обновите страницу позже.`);

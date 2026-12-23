@@ -228,7 +228,7 @@ def rename_in_operations(conn: sqlite3.Connection, person_id: int, old: str, new
 # ------------------------------------------------------------------ объединение
 # Таблицы, где person_id — ссылка на человека: при объединении все строки второго переходят к первому.
 MERGE_TABLES = ("operations", "debt_events", "promises", "planned_purchases", "templates", "share_links",
-                "shared_spaces")
+                "shared_spaces", "pay_claims")
 
 
 def merge_preview(conn: sqlite3.Connection, keep_id: int, from_id: int) -> dict:

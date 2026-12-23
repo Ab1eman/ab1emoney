@@ -6,7 +6,7 @@
 // (там SW активен, в отличие от iPhone) получал 401. Офлайн-копия данных — в IndexedDB (api.js), не здесь.
 // Моки (docs/fixtures, docs/examples) — сеть с запасным кэшем.
 // Записи (POST/PATCH/PUT/DELETE) НЕ трогаем: очередь — в api.js / IndexedDB.
-const VERSION = "budget-b3-v70"; // = BUILD в js/version.js
+const VERSION = "budget-b3-v71"; // = BUILD в js/version.js
 // Кэш — свой у каждой области: корень приложения и Mini App (/tg/) — два service worker на одном origin. Раньше у них было
 // одно имя кэша, а activate удалял «все чужие»: обновившийся первым стирал кэш второго (T6-11). Теперь имя с областью,
 // и activate трогает только свои старые кэши (и общие старого образца, без области).
@@ -19,7 +19,7 @@ const SHELL = [
   "css/app.css", "css/screens.css",
   "js/app.js", "js/version.js", "js/hscroll.js", "js/chartfx.js", "js/breakdown.js", "js/api.js", "js/store.js", "js/ui.js", "js/format.js", "js/icons.js", "js/cats.js", "js/charts.js", "js/tg.js", "js/tg-early.js", "js/accounts.js", "js/split.js", "js/groupplan.js", "js/quickparse.js",
   "js/screens/common.js", "js/screens/planforms.js", "js/screens/quick.js", "js/screens/feed.js", "js/screens/month.js", "js/screens/onhand.js",
-  "js/screens/people.js", "js/screens/person.js", "js/screens/plan.js", "js/screens/hints.js", "js/screens/import.js", "js/screens/settings.js", "js/screens/stats.js", "js/screens/sharelink.js", "js/screens/telegram.js", "js/screens/categories.js", "js/screens/access.js", "js/screens/goals.js", "js/screens/shared.js", "js/screens/setup.js",
+  "js/screens/people.js", "js/screens/person.js", "js/screens/plan.js", "js/screens/hints.js", "js/screens/import.js", "js/screens/settings.js", "js/screens/paysheet.js", "js/screens/stats.js", "js/screens/sharelink.js", "js/screens/telegram.js", "js/screens/categories.js", "js/screens/access.js", "js/screens/goals.js", "js/screens/shared.js", "js/screens/setup.js",
   "icons/icon.svg", "icons/icon-192.png", "icons/icon-512.png", "icons/maskable-512.png", "icons/apple-touch-icon.png",
 ];
 
